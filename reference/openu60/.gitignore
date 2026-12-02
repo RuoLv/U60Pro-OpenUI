@@ -1,0 +1,62 @@
+/target/
+/zte-agent/web-dist/
+/web-admin/node_modules/
+.claude/
+.agents/
+skills-lock.json
+logs/
+.DS_Store
+
+# Android
+*.apk
+*.ap_
+*.aab
+*.dex
+*.keystore
+*.jks
+*.iml
+.gradle/
+build/
+local.properties
+captures/
+
+# iOS / Xcode
+DerivedData/
+*.xcuserstate
+*.xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Apple push credentials and private device configuration
+*.p8
+**/live-activity.private.json
+
+# Private research material: firmware images and device backups (vendor
+# binaries, device-specific data), raw probe captures (serial numbers, MACs,
+# IPs, screenshots) and personal deployment logs never go into the repository.
+/firmware/
+/probe_evidence/
+*.dtb
+__pycache__/
+
+# OpenU60: build outputs and local-only files (private state lives in $U60_HOME, default ~/u60)
+desktop/U60Toolkit/Resources/payload/zte-agent
+desktop/U60Toolkit/Resources/payload/openu60-screen
+desktop/U60Toolkit/build/
+desktop/**/*.log
+**/agent-credentials.txt
+**/config.env
+.ou60tok
+backup-*/
+call_audio_results/
+docs/research/*.log
+# U60 Toolkit: generated project and payload copies made by desktop/U60Toolkit/sync_payload.sh
+desktop/U60Toolkit/U60Toolkit.xcodeproj/
+desktop/U60Toolkit/Resources/payload/zte-agent-run.sh
+desktop/U60Toolkit/Resources/payload/wifi_uplink.sh
+desktop/U60Toolkit/Resources/payload/wifi_uplink_dhcp.sh
+
+# Release builds (scripts/u60/release.sh)
+/dist-release/
+/target-release-*/
+/desktop/openu60-installer/target-*/
