@@ -228,6 +228,23 @@ fn handle_request(mut request: Request, state: &AppState) {
         }
     }
 
+    // OpenU60 LAN test: download streams raw bytes, upload reads the body incrementally.
+    match (&method, path.as_str()) {
+        (&Method::Get, "/api/lan/download") => {
+            let size = parse_query_usize(&url, "size")
+                .unwrap_or(50 * 1024 * 1024)
+                .min(200 * 1024 * 1024);
+            crate::openu60_lan::download(request, size);
+            return;
+        }
+        (&Method::Post, "/api/lan/upload") => {
+            let (status, body_json) = crate::openu60_lan::upload(&mut request);
+            respond(request, status, body_json, origin_ref);
+            return;
+        }
+        _ => {}
+    }
+
     // A core upload streams to disk instead of through the 1 MiB body buffer below, and is
     // refused before its body is accepted. The patched tiny_http times out a sender that
     // stops mid-way, which ends the upload job.
@@ -314,6 +331,24 @@ fn handle_request(mut request: Request, state: &AppState) {
 
     let (status, body_json) = route(&method, &path, state, &body, &client_ip, user_agent_ref);
     respond(request, status, body_json, origin_ref);
+}
+
+/// Restore dnsmasq to default DNS resolution (remove DoH forwarding).
+pub fn dnsmasq_restore_defaults() {
+    let _ = std::process::Command::new("sh")
+        .args(["-c", "rm -f /tmp/dnsmasq.d/doh.conf; uci delete dhcp.lan_dns.server 2>/dev/null; uci delete dhcp.lan_dns.noresolv 2>/dev/null; uci commit dhcp; /etc/init.d/dnsmasq restart"])
+        .output();
+}
+
+fn parse_query_usize(url: &str, key: &str) -> Option<usize> {
+    let query = url.split('?').nth(1)?;
+    for pair in query.split('&') {
+        let mut kv = pair.splitn(2, '=');
+        if kv.next()? == key {
+            return kv.next()?.parse().ok();
+        }
+    }
+    None
 }
 
 pub fn route(

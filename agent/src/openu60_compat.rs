@@ -193,6 +193,9 @@ fn wan_update(mode: &str, ssid: Option<&str>, psk: Option<&str>) -> Result<Value
 // ---- routes ---------------------------------------------------------------
 
 pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> Option<(u16, Value)> {
+    if let Some(r) = crate::openu60_routes::route(method, path, state, body) {
+        return Some(r);
+    }
     let r = match (method, path) {
         // ---- screen / web status ----
         (&Method::Get, "/api/battery") => match crate::system::read_battery() {

@@ -46,6 +46,12 @@ pub struct AppState {
     pub charge_limit: Arc<ChargeLimitEnforcer>,
     pub signal_logger: Arc<SignalLogger>,
     pub connection_logger: Arc<ConnectionLogger>,
+    pub speedtest: crate::openu60_speedtest::SpeedTest,
+    pub scheduler: Arc<crate::openu60_scheduler::Scheduler>,
+    pub stk: crate::stk::StkService,
+    pub ussd_prompt_at: std::sync::atomic::AtomicU64,
+    pub doh: std::sync::Arc<crate::doh::DohProxy>,
+    pub sms_forward: Arc<crate::openu60_sms_forward::SmsForwarder>,
 }
 
 impl AppState {
@@ -65,6 +71,12 @@ impl AppState {
             charge_limit: Arc::new(ChargeLimitEnforcer::new()),
             signal_logger: Arc::new(SignalLogger::new()),
             connection_logger: Arc::new(ConnectionLogger::new()),
+            speedtest: crate::openu60_speedtest::SpeedTest::new(),
+            scheduler: Arc::new(crate::openu60_scheduler::Scheduler::new()),
+            stk: crate::stk::StkService::new(),
+            ussd_prompt_at: std::sync::atomic::AtomicU64::new(0),
+            doh: std::sync::Arc::new(crate::doh::DohProxy::new()),
+            sms_forward: Arc::new(crate::openu60_sms_forward::SmsForwarder::new()),
         }
     }
 }

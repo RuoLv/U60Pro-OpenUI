@@ -6,6 +6,7 @@
  */
 
 const TOKEN_KEY = 'u60_token'
+const DESTRUCTIVE = new Set(['/api/device/reboot', '/api/device/shutdown', '/api/system/kill-bloat', '/api/device/factory-reset'])
 
 /** On the device the SPA is served from :8080 and the agent listens on :9090. */
 export const API_BASE = import.meta.env.DEV ? '' : `http://${window.location.hostname}:9090`
@@ -41,6 +42,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   const headers: Record<string, string> = {}
   const token = getToken()
   if (token) headers['Authorization'] = `Bearer ${token}`
+  // The OpenUI agent requires this header for destructive actions.
+  if (DESTRUCTIVE.has(path)) headers['X-Confirm'] = 'true' 
   if (body !== undefined) headers['Content-Type'] = 'application/json'
 
   let res: Response

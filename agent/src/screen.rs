@@ -881,6 +881,11 @@ fn request(line: &str) -> String {
     }
 }
 pub fn start(state: Arc<AppState>) {
+    // The OpenU60 screen has its own watcher; never run both on one panel.
+    if Path::new("/data/openu60/screen/openu60-screen").exists() {
+        eprintln!("[screen] OpenU60 screen installed; skipping the OpenUI screen supervisor");
+        return;
+    }
     let _ = APP_STATE.set(state.clone());
     if fs::create_dir_all(DIR).is_err()
         || fs::set_permissions(DIR, fs::Permissions::from_mode(0o700)).is_err()

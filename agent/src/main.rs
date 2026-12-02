@@ -13,6 +13,7 @@ mod clash_sub;
 mod connection_logger;
 mod csv_utils;
 mod device_ext;
+mod doh;
 mod egress;
 mod esim;
 mod event_bus;
@@ -23,6 +24,18 @@ mod lpac;
 mod network_ext;
 mod openu60_clock;
 mod openu60_compat;
+mod openu60_cell;
+mod openu60_device;
+mod openu60_lan;
+mod openu60_router;
+mod openu60_routes;
+mod openu60_screen_watch;
+mod openu60_scheduler;
+mod openu60_sim;
+mod openu60_speedtest;
+mod openu60_sms_forward;
+mod openu60_telephony;
+mod stk;
 mod process;
 mod proxy;
 mod qmi;
@@ -60,7 +73,6 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_THREADS);
 
-    migrate_drop_removed_features();
 
     let state = Arc::new(AppState::new());
 
@@ -84,9 +96,15 @@ fn main() {
     // Event bus: single `ubus listen` process dispatches to subscribers
     let event_bus = EventBus::new();
     let charger_rx = event_bus.subscribe("BSP_CHARGER_EVENT");
+    let sms_rx = event_bus.subscribe("zwrt_wms_status_event");
+    let service_rx = event_bus.subscribe("zwrt_servicestatus");
+    let wan_rx = event_bus.subscribe("router_event_wan_connect_status");
     event_bus.start();
 
     state.charge_limit.start(charger_rx);
+    state.scheduler.start(Arc::clone(&state));
+    state.sms_forward.start(sms_rx, service_rx, wan_rx);
+    state.doh.auto_start();
 
     // Apply persisted TTL settings if they exist
     let _ = std::process::Command::new("sh")
@@ -98,6 +116,7 @@ fn main() {
     clash_core::cleanup_on_start();
     clash::start();
     wifi_uplink::start();
+    crate::openu60_screen_watch::start();
     screen::start(state.clone());
 
     usb::enforce_usb_mode_on_boot();
@@ -116,37 +135,3 @@ fn read_startup_export(key: &str) -> Option<String> {
     })
 }
 
-/// One-shot cleanup for features removed from the agent (DoH proxy, SMS
-/// forwarder, job scheduler).
-///
-/// The DoH part matters: enabling DoH pointed dnsmasq at the agent's own
-/// resolver on 127.0.0.1:5353, and the module that undid that is gone. Without
-/// this, a device that had DoH enabled would come back up forwarding DNS to a
-/// port nothing listens on. Safe to run when DoH was never enabled — the config
-/// file only exists if it was configured at least once.
-fn migrate_drop_removed_features() {
-    const DOH_CONFIG: &str = "/data/local/tmp/doh_config.json";
-
-    if std::path::Path::new(DOH_CONFIG).exists() {
-        eprintln!("[migrate] DoH was configured on this device — restoring dnsmasq defaults");
-        let _ = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "rm -f /tmp/dnsmasq.d/doh.conf; \
-                 uci delete dhcp.lan_dns.server 2>/dev/null; \
-                 uci delete dhcp.lan_dns.noresolv 2>/dev/null; \
-                 uci commit dhcp; \
-                 /etc/init.d/dnsmasq restart",
-            ])
-            .bounded_output();
-        let _ = std::fs::remove_file(DOH_CONFIG);
-    }
-
-    for orphan in [
-        "/data/local/tmp/sms_forward.json",
-        "/data/local/tmp/sms_forward_state.json",
-        "/data/local/tmp/scheduler.json",
-    ] {
-        let _ = std::fs::remove_file(orphan);
-    }
-}
