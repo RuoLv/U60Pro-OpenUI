@@ -88,7 +88,9 @@ pub fn run(action: Action, status: Arc<Mutex<Status>>) {
             }
             Action::RelayJoin(ssid, known) => {
                 if !known {
-                    format!("「{ssid}」需要密码，请在手机 SIM 随行 app 里连接")
+                    // The Wi-Fi page raises RelayAskPassword for unknown networks, so
+                    // this branch is only reached if a caller builds RelayJoin(false).
+                    format!("「{ssid}」需要密码")
                 } else {
                     let psk = last_relay().filter(|(s, _)| *s == ssid).map(|(_, p)| p).unwrap_or_default();
                     // Joining from the screen keeps the hotspot unless "连接 Wi-Fi" is chosen.

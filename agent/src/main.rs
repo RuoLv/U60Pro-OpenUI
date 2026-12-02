@@ -85,6 +85,10 @@ fn main() {
         state.auth.set_password(&pw);
     }
 
+    // Publish the loopback token the touchscreen reads; a new one every start,
+    // so a stale file can never hold a token the agent still honours.
+    state.auth.publish_local_token();
+
     let pin = std::env::var("ZTE_AGENT_PIN")
         .ok()
         .or_else(|| read_startup_export("ZTE_AGENT_PIN"));

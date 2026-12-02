@@ -46,3 +46,6 @@ back_parameter*
 *.tsbuildinfo
 
 screen-openu60/target/
+
+# Local secrets (backup suffix, admin password) — never commit
+.env.local

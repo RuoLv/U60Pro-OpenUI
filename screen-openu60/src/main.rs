@@ -17,6 +17,9 @@ use openu60_screen::gfx::{palette, Align, Canvas, FontId, Fonts, Rgba};
 use openu60_screen::model::Status;
 use openu60_screen::pages::{Action, Hits, Sub};
 use openu60_screen::settings::{self, Settings, HOME};
+use serde_json::json;
+
+use openu60_screen::pages::keyboard::{self, Key};
 use openu60_screen::{actions, data, display, input, pages, wallpaper};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -215,6 +218,8 @@ struct App<'f> {
     anim: Option<Anim>,
     last_usb_prompt: Option<Instant>,
     last_unread: u32,
+    /// Open on-screen keyboard: the SSID being joined and what was typed.
+    keyboard: Option<Keyboard>,
     /// SMS page: list page, and messages skipped from the newest in a conversation.
     sms_page: usize,
     sms_skip: usize,
@@ -223,6 +228,46 @@ struct App<'f> {
 }
 
 const PAGES: usize = pages::TITLES.len();
+
+/// State of the on-screen password keyboard.
+struct Keyboard {
+    /// Network the passphrase is for.
+    ssid: String,
+    text: String,
+    shift: bool,
+}
+
+impl Keyboard {
+    /// Applies one key; returns true when the keyboard should close.
+    fn key(&mut self, k: Key, status: &Arc<Mutex<Status>>) -> bool {
+        match k {
+            Key::Char(ch) => {
+                let ch = if self.shift { ch.to_ascii_uppercase() } else { ch };
+                if self.text.chars().count() < 63 {
+                    self.text.push(ch);
+                }
+            }
+            Key::Shift => self.shift = !self.shift,
+            Key::Delete => { self.text.pop(); }
+            Key::Space => { if self.text.chars().count() < 63 { self.text.push(' '); } }
+            Key::Cancel => return true,
+            Key::Ok => {
+                let (ssid, psk) = (self.ssid.clone(), self.text.clone());
+                status.lock().unwrap().relay_connecting = true;
+                let mut api = data::Api::new();
+                let r = api.send("PUT", "/api/wifi/wan/mode", json!({"mode": "repeater", "ssid": ssid, "psk": psk}));
+                status.lock().unwrap().relay_connecting = false;
+                let mut st = status.lock().unwrap();
+                st.toast = Some(match r {
+                    Some(_) => (format!("已连上「{ssid}」"), Instant::now()),
+                    None => ("连接失败，请检查密码".to_string(), Instant::now()),
+                });
+                return true;
+            }
+        }
+        false
+    }
+}
 
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -310,8 +355,10 @@ impl<'f> App<'f> {
         if self.menu == Menu::Power {
             self.draw_power_menu(&mut c);
         }
-        if !s.live {
-            c.text(FontId::Sans, "正在连接 SIM 随行…", 160.0, 476.0, 10.0, palette::FAINT, Align::Center);
+        if let Some(kb) = &self.keyboard {
+            keyboard::draw(&mut c, &format!("「{}」的密码", kb.ssid), &kb.text, kb.shift);
+        } else if !s.live {
+            c.text(FontId::Sans, "正在连接…", 160.0, 476.0, 10.0, palette::FAINT, Align::Center);
         }
         c
     }
@@ -385,6 +432,16 @@ impl<'f> App<'f> {
 
     fn tap(&mut self, x: f32, y: f32) {
         let inside = |r: &[f32; 4]| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
+        if let Some(mut kb) = self.keyboard.take() {
+            let close = match keyboard::Layout::new().hit(x, y) {
+                Some(k) => kb.key(k, &self.status),
+                None => false,
+            };
+            if !close {
+                self.keyboard = Some(kb);
+            }
+            return;
+        }
         if self.menu == Menu::Power {
             let id = self.menu_hits.iter().find(|(_, r)| inside(r)).map(|(i, _)| *i);
             self.menu = Menu::None;
@@ -429,6 +486,9 @@ impl<'f> App<'f> {
             Action::ToggleBatteryPct => { self.settings.battery_pct = !self.settings.battery_pct; self.save_settings(); }
             Action::ToggleSpeedUnit => { self.settings.speed_bytes = !self.settings.speed_bytes; self.save_settings(); }
             Action::Open(sub) => { self.sub = Some(sub); self.slide(prev, (-1.0, 0.0), 0.0); }
+            Action::RelayAskPassword(ssid) => {
+                self.keyboard = Some(Keyboard { ssid, text: String::new(), shift: false });
+            }
             Action::Back => { self.sub = None; self.slide(prev, (1.0, 0.0), 0.0); }
             Action::SmsOpen(key) => {
                 self.sub = Some(Sub::Sms(key));
@@ -551,7 +611,7 @@ fn fade(disp: &mut display::Display, fonts: &Fonts, frame: &Pixmap, from: f32, t
 /// Opening animation: the wallpaper rises out of black while a ring of light draws around
 /// the OpenU60 name, then hands over to the first real frame.
 fn splash(disp: &mut display::Display, fonts: &Fonts, wall: &Pixmap, bright: u8, first: &Pixmap) {
-    let total = 900u128;
+    let total = 500u128;
     let start = Instant::now();
     loop {
         let ms = start.elapsed().as_millis();
@@ -565,8 +625,8 @@ fn splash(disp: &mut display::Display, fonts: &Fonts, wall: &Pixmap, bright: u8,
         c.circle(160.0, 210.0, r + 18.0, palette::BLUE.alpha(0.10 * e));
         c.ring(160.0, 210.0, r, 4.0, e, palette::SKY, palette::PURPLE);
         let size = 26.0 + 6.0 * e;
-        c.text(FontId::Sans, "SIM 随行", 160.0, 220.0, size, palette::WHITE.alpha(e), Align::Center);
-        c.text(FontId::Sans, "U60 Pro", 160.0, 300.0, 12.0, palette::DIM.alpha(e * 0.9), Align::Center);
+        c.text(FontId::Sans, "U60 Pro", 160.0, 220.0, size, palette::WHITE.alpha(e), Align::Center);
+        c.text(FontId::Sans, "5G CPE", 160.0, 300.0, 12.0, palette::DIM.alpha(e * 0.9), Align::Center);
         let _ = disp.present(&c);
         display::set_backlight(((bright as f32) * (0.15 + 0.85 * e)).round() as u8);
         if t >= 1.0 {
@@ -628,7 +688,7 @@ fn run() -> i32 {
         awake: true, last_input: Instant::now(), hits: Hits::new(), overlay_hits: Hits::new(),
         menu_hits: Vec::new(), touch_start: None, drag: (0.0, 0.0), anim: None, last_usb_prompt: None,
         last_unread: u32::MAX, sms_page: 0, sms_skip: 0,
-        presses: Presses { times: Vec::new() }, exit: None,
+        presses: Presses { times: Vec::new() }, exit: None, keyboard: None,
     };
     let first = app.frame();
     log(format!("first frame ready at {} ms", t0.elapsed().as_millis()));
@@ -713,15 +773,13 @@ fn run() -> i32 {
         if app.awake && app.last_input.elapsed() > Duration::from_secs(app.settings.timeout_secs as u64) {
             app.sleep();
         }
-        // Screen on/off: fade the content and ramp the backlight instead of switching hard.
+        // Screen on/off is immediate: no fade, no backlight ramp.
         if was_awake && !app.awake {
-            if let Some(f) = &last_frame {
-                fade(&mut disp, &fonts, f, 1.0, 0.0, app.settings.brightness, 260);
-            }
             display::set_backlight(0);
         } else if !was_awake && app.awake {
             let c = app.frame();
-            fade(&mut disp, &fonts, &c.pm, 0.0, 1.0, app.settings.brightness, 300);
+            let _ = disp.present(&c);
+            display::set_backlight(app.settings.brightness);
             last_frame = Some(c.pm);
             last_draw = Instant::now();
         }

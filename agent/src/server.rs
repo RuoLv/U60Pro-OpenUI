@@ -185,12 +185,23 @@ fn handle_request(mut request: Request, state: &AppState) {
     let needs_auth =
         path != "/api/auth/login" && !(method == Method::Post && path == "/api/router/lan/confirm");
     if needs_auth {
-        let authorized = request
+        let bearer = request
             .headers()
             .iter()
             .find(|h| h.field.as_str().to_ascii_lowercase() == "authorization")
-            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
-            .map(|token| state.auth.validate(token))
+            .and_then(|h| h.value.as_str().strip_prefix("Bearer "));
+        // The touchscreen holds the published loopback token instead of logging
+        // in, so it never keeps a password. Loopback is required: a token that
+        // leaks out of /tmp must not open the API over the LAN.
+        let loopback = client_ip
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+        let authorized = bearer
+            .map(|token| {
+                state.auth.validate(token)
+                    || (loopback && state.auth.is_local_token(token))
+            })
             .unwrap_or(false);
 
         if !state.auth.has_password() {

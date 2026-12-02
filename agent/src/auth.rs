@@ -16,6 +16,10 @@ const LOGIN_LOCKOUT_SECS: u64 = 30;
 /// Forget a client's failure history after this long without a failed attempt,
 /// so the map can't accumulate one row per IP that ever mistyped a password.
 const LOGIN_ATTEMPT_TTL_SECS: u64 = 3600;
+/// Where the loopback-only token is published for on-device clients (the
+/// touchscreen). Random per agent start; a file instead of a signature so the
+/// screen needs no secret of its own.
+pub const LOCAL_TOKEN_FILE: &str = "/tmp/openu60-local.token";
 
 pub struct AuthState {
     password_hash: Mutex<Option<String>>,
@@ -23,6 +27,9 @@ pub struct AuthState {
     salt: Mutex<Vec<u8>>,
     tokens: Mutex<Vec<Token>>,
     failed_logins: Mutex<HashMap<String, LoginAttempt>>,
+    /// Accepted only from loopback; lets the touchscreen read the API without
+    /// logging in and without a password in a file.
+    local_token: String,
 }
 
 struct Token {
@@ -45,7 +52,29 @@ impl AuthState {
             salt: Mutex::new(salt),
             tokens: Mutex::new(Vec::new()),
             failed_logins: Mutex::new(HashMap::new()),
+            local_token: random_hex(24),
         }
+    }
+
+    /// Publishes the loopback token (mode 0600). Called once at startup.
+    pub fn publish_local_token(&self) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let _ = std::fs::remove_file(LOCAL_TOKEN_FILE);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(LOCAL_TOKEN_FILE)
+        {
+            let _ = f.write_all(self.local_token.as_bytes());
+        }
+    }
+
+    /// True for the on-device token. Callers must also check that the request
+    /// came from loopback: the file is root-only, but the check is cheap.
+    pub fn is_local_token(&self, token: &str) -> bool {
+        !token.is_empty() && token == self.local_token
     }
 
     pub fn set_password(&self, password: &str) {
@@ -234,6 +263,28 @@ fn read_urandom(buf: &mut [u8]) {
     if let Ok(mut f) = fs::File::open("/dev/urandom") {
         let _ = f.read_exact(buf);
     }
+}
+
+/// `n` random bytes as lowercase hex. Falls back to a hashed time+PID seed if
+/// /dev/urandom cannot be read (never seen on this device, but a silent zero
+/// token would be worse than a weaker one).
+fn random_hex(n: usize) -> String {
+    let mut buf = vec![0u8; n];
+    read_urandom(&mut buf);
+    if buf.iter().all(|&b| b == 0) {
+        let seed = format!(
+            "{}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            std::process::id()
+        );
+        let digest = Sha256::digest(seed.as_bytes());
+        let take = n.min(digest.len());
+        buf[..take].copy_from_slice(&digest[..take]);
+    }
+    hex_encode(&buf)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

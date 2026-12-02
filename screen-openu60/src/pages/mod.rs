@@ -1,4 +1,5 @@
 pub mod charge;
+pub mod keyboard;
 pub mod cover;
 pub mod more;
 pub mod network;
@@ -20,6 +21,8 @@ pub enum Action {
     SetMode(String),
     RelayScan,
     RelayJoin(String, bool),
+    /// Ask for the passphrase on the on-screen keyboard.
+    RelayAskPassword(String),
     ChargeLimitToggle,
     ChargeLimit(i32),
     PowerbankToggle,

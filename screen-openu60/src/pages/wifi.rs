@@ -92,13 +92,15 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) -> Hits {
         let sub = format!("{}{}", band(n.freq), if n.secure { " · 加密" } else { " · 开放" });
         c.text(FontId::Sans, &sub, x + 44.0, ry + 38.0, 10.0, palette::DIM, Align::Left);
         let known = n.ssid == s.relay_last_ssid || !n.secure;
-        let right = if current { "已连接" } else if known { "连接" } else { "手机输密码" };
+        let right = if current { "已连接" } else if known { "连接" } else { "输入密码" };
         c.text(FontId::Sans, right, x + w - 14.0, ry + 28.0, 11.0, if current { palette::GREEN } else { palette::DIM }, Align::Right);
         if !current {
-            hits.push((Action::RelayJoin(n.ssid.clone(), known), [x, ry, w, 42.0]));
+            // A new encrypted network asks for its passphrase on this screen.
+            let action = if known { Action::RelayJoin(n.ssid.clone(), true) } else { Action::RelayAskPassword(n.ssid.clone()) };
+            hits.push((action, [x, ry, w, 42.0]));
         }
     }
-    c.text(FontId::Sans, "新的加密网络请在手机 SIM 随行 app 里输入密码", 160.0, 450.0, 10.0, palette::FAINT, Align::Center);
+    c.text(FontId::Sans, "点网络名可直接在本屏输入密码", 160.0, 450.0, 10.0, palette::FAINT, Align::Center);
     c.page_dots(160.0, 466.0, pages, page);
     hits
 }
