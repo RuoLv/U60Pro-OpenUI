@@ -324,6 +324,9 @@ pub fn route(
     client_ip: &str,
     user_agent: Option<&str>,
 ) -> (u16, Value) {
+    if let Some(r) = crate::openu60_compat::route(method, path, state, body) {
+        return r;
+    }
     match (method, path) {
         // Auth
         (&Method::Post, "/api/auth/login") => handlers::login(state, body, client_ip, user_agent),

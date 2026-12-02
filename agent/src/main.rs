@@ -21,6 +21,8 @@ mod lan;
 mod logging;
 mod lpac;
 mod network_ext;
+mod openu60_clock;
+mod openu60_compat;
 mod process;
 mod proxy;
 mod qmi;

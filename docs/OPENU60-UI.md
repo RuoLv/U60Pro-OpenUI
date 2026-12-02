@@ -7,6 +7,8 @@ This branch starts moving the OpenU60 interfaces onto the B31-capable OpenUI age
 | `web-admin-openu60/` | The OpenU60 React panel (single-file build) | builds; API adapter pending |
 | `screen-openu60/` | The OpenU60 touchscreen (Rust, DRM/KMS) | source added; agent integration pending |
 | `deploy-dashboard-openu60.sh` | Builds the panel and deploys it to `/data/www` | ready |
+| `agent/src/openu60_compat.rs` | Maps OpenU60 UI paths onto the OpenUI agent | added |
+| `agent/src/openu60_clock.rs` | Time settings for the OpenU60 UI | added |
 
 Both apps are self-contained; the reference `web-app/` and C `screen/` are untouched.
 
@@ -49,9 +51,28 @@ shapes differ. The remaining work is an adapter in `agent/src/` that:
 4. Stops the stock `openui-screen` supervisor when the OpenU60 screen owns the
    display, or runs `openu60-screen watch` instead.
 
-Until that adapter lands, the panel and screen build but do not talk to the
-OpenUI agent correctly. The deployment scripts are ready so the adapter can be
-tested in place.
+The adapter now covers the touchscreen loop and the main web pages:
+
+- status: `/api/battery`, `/api/network/signal`, `/api/network/speed`,
+  `/api/network/traffic`, `/api/data-usage`, `/api/device/system`,
+  `/api/device/thermal`, `/api/system/time`, `/api/system/timezones`
+- SMS: `/api/sms/capacity`, `/api/sms/list`, `/api/sms/send`,
+  `/api/sms/delete`, `/api/sms/read` (B31 plain UCS-2 path)
+- Wi-Fi: `/api/wifi/guest`, `/api/wifi/wan/{status,scan,mode,connect,disconnect}`
+  (mapped to the OpenUI uplink; it always keeps the hotspot, so the OpenU60
+  "client" mode behaves as repeater)
+- USB: `/api/usb/mode` (B31: `user` = current RNDIS; `debug` = current usb_op
+  state; `charging` returns 501)
+
+Still missing / partial:
+
+- OpenU60 screens for Cells, Router and Tools call endpoints the OpenUI agent
+  does not expose (neighbour scans, STC, firewall/QoS/VPN/domain filter,
+  scheduler, speed test, LAN test, DoH cache). Those pages need either a
+  port of the corresponding OpenU60 modules or a smaller UI.
+- The OpenUI agent supervises its own C `openui-screen`. The OpenU60 screen must
+  be installed at `/data/openu60/screen/openu60-screen` and started by the
+  deployment script, with the stock supervisor disabled.
 
 ## B31 notes carried over from the reference
 
