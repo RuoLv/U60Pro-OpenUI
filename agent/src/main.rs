@@ -94,35 +94,40 @@ fn main() {
         }
     }
 
-    // Event bus: single `ubus listen` process dispatches to subscribers
-    let event_bus = EventBus::new();
-    let charger_rx = event_bus.subscribe("BSP_CHARGER_EVENT");
-    let sms_rx = event_bus.subscribe("zwrt_wms_status_event");
-    let service_rx = event_bus.subscribe("zwrt_servicestatus");
-    let wan_rx = event_bus.subscribe("router_event_wan_connect_status");
-    event_bus.start();
+    // Read-only test mode: serve the API only. No supervisor, screen, uplink,
+    // forwarding, DoH, TTL, WireGuard/Clash, USB or LAN changes.
+    let readonly = std::env::var("OPENU60_READONLY_TEST").ok().as_deref() == Some("1");
+    if !readonly {
+        // Event bus: single `ubus listen` process dispatches to subscribers
+        let event_bus = EventBus::new();
+        let charger_rx = event_bus.subscribe("BSP_CHARGER_EVENT");
+        let sms_rx = event_bus.subscribe("zwrt_wms_status_event");
+        let service_rx = event_bus.subscribe("zwrt_servicestatus");
+        let wan_rx = event_bus.subscribe("router_event_wan_connect_status");
+        event_bus.start();
 
-    state.charge_limit.start(charger_rx);
-    state.scheduler.start(Arc::clone(&state));
-    state.sms_forward.start(sms_rx, service_rx, wan_rx);
-    state.doh.auto_start();
+        state.charge_limit.start(charger_rx);
+        state.scheduler.start(Arc::clone(&state));
+        state.sms_forward.start(sms_rx, service_rx, wan_rx);
+        state.doh.auto_start();
 
-    // Apply persisted TTL settings if they exist
-    let _ = std::process::Command::new("sh")
-        .arg("/data/local/tmp/start_ttl.sh")
-        .bounded_output();
+        // Apply persisted TTL settings if they exist
+        let _ = std::process::Command::new("sh")
+            .arg("/data/local/tmp/start_ttl.sh")
+            .bounded_output();
 
-    wireguard::start();
-    // Before the supervisor: an interrupted core update may have left its files or lock.
-    clash_core::cleanup_on_start();
-    clash::start();
-    wifi_uplink::start();
-    crate::openu60_screen_watch::start();
-    screen::start(state.clone());
+        wireguard::start();
+        // Before the supervisor: an interrupted core update may have left its files or lock.
+        clash_core::cleanup_on_start();
+        clash::start();
+        wifi_uplink::start();
+        crate::openu60_screen_watch::start();
+        screen::start(state.clone());
 
-    usb::enforce_usb_mode_on_boot();
+        usb::enforce_usb_mode_on_boot();
 
-    state.lan.recover();
+        state.lan.recover();
+    }
     server::start(threads.clamp(1, 16), state);
 }
 
