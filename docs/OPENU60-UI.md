@@ -51,7 +51,27 @@ shapes differ. The remaining work is an adapter in `agent/src/` that:
 4. Stops the stock `openui-screen` supervisor when the OpenU60 screen owns the
    display, or runs `openu60-screen watch` instead.
 
-The adapter now covers the touchscreen loop and the main web pages:
+The adapter covers every concrete `/api/` path used by `web-admin-openu60` and
+`screen-openu60`. Added modules:
+
+| Module | Purpose |
+|---|---|
+| `openu60_compat.rs` | status, SMS, Wi-Fi guest/uplink, USB mode |
+| `openu60_routes.rs` | cells, router/firewall, modem, device extras, speed/LAN/scheduler, SIM/USSD/STK, DoH, SMS forwarding |
+| `openu60_clock.rs` | time settings |
+| `openu60_cell.rs` / `openu60_router.rs` / `openu60_modem.rs` | OpenU60 implementations |
+| `openu60_sim.rs` / `openu60_telephony.rs` / `stk/` | SIM PIN, USSD, STK |
+| `openu60_speedtest.rs` / `openu60_lan.rs` / `openu60_scheduler.rs` | tools |
+| `openu60_sms_forward.rs` | SMS forwarding |
+| `doh/` | DoH proxy |
+| `openu60_screen_watch.rs` | supervises the OpenU60 Rust screen |
+
+Deployment helpers:
+
+- `deploy-dashboard-openu60.sh` — builds and deploys the web panel.
+- `deploy-screen-openu60.sh` — installs the Rust screen and disables the C screen.
+
+The original OpenU60 section below is kept for reference:
 
 - status: `/api/battery`, `/api/network/signal`, `/api/network/speed`,
   `/api/network/traffic`, `/api/data-usage`, `/api/device/system`,
@@ -64,15 +84,14 @@ The adapter now covers the touchscreen loop and the main web pages:
 - USB: `/api/usb/mode` (B31: `user` = current RNDIS; `debug` = current usb_op
   state; `charging` returns 501)
 
-Still missing / partial:
+Known limitation:
 
-- OpenU60 screens for Cells, Router and Tools call endpoints the OpenUI agent
-  does not expose (neighbour scans, STC, firewall/QoS/VPN/domain filter,
-  scheduler, speed test, LAN test, DoH cache). Those pages need either a
-  port of the corresponding OpenU60 modules or a smaller UI.
-- The OpenUI agent supervises its own C `openui-screen`. The OpenU60 screen must
-  be installed at `/data/openu60/screen/openu60-screen` and started by the
-  deployment script, with the stock supervisor disabled.
+- The OpenUI uplink always keeps the hotspot. The OpenU60 "连接 Wi-Fi (client)"
+  mode therefore behaves as "Wi-Fi repeater" until the uplink is changed to
+  turn the hotspot off. Hotspot and repeater modes work as before.
+- B31 USB debug is controlled by `usb_op`; the compatibility route reports the
+  current state and refuses live switching, as required by the reference
+  safety notes.
 
 ## B31 notes carried over from the reference
 

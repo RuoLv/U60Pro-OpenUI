@@ -44,3 +44,5 @@ back_parameter*
 *.key
 *.pem
 *.tsbuildinfo
+
+screen-openu60/target/

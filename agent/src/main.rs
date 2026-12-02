@@ -27,6 +27,7 @@ mod openu60_compat;
 mod openu60_cell;
 mod openu60_device;
 mod openu60_lan;
+mod openu60_modem;
 mod openu60_router;
 mod openu60_routes;
 mod openu60_screen_watch;

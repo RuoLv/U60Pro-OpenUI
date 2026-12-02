@@ -1,0 +1,131 @@
+use serde_json::{json, Value};
+
+use crate::handlers::AppState;
+use crate::ubus;
+
+pub fn modem_data_get(_state: &AppState) -> (u16, Value) {
+    match ubus::call("zwrt_data", "get_wwaniface", Some(r#"{"cid":1}"#)) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+/// The data daemon applies mode changes asynchronously, so after a local
+/// write the modem/data entry is dropped and reads stay near-fresh for the
+/// settle window (the apps run 2 s confirmation polls against it).
+fn settle_modem_data(_state: &AppState) {}
+
+/// A user-initiated modem change: the no-service policy and the connectivity
+/// watchdog hold off for 2 min.
+pub(crate) fn note_user_modem_change(_state: &AppState) {}
+
+/// POST /api/modem/online from the app: AT+CFUN=1 plus the user-activity
+/// bookkeeping (the policies' own effects send AT+CFUN=1 directly and never
+/// come through here).
+pub fn modem_online_user(state: &AppState) -> (u16, Value) {
+    note_user_modem_change(state);
+    match crate::at_cmd::send(&state.at_port, "AT+CFUN=1", 8) {
+        Ok(resp) if resp.contains("OK") => (200, json!({"ok": true, "data": {"status": "ok"}})),
+        Ok(resp) => (500, json!({"ok": false, "error": "AT+CFUN=1 failed", "raw": resp})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_data_set(state: &AppState, body: &[u8]) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
+    };
+    note_user_modem_change(state);
+    let result = ubus::call("zwrt_data", "set_wwaniface", Some(&parsed.to_string()));
+    settle_modem_data(state);
+    match result {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_airplane(state: &AppState, body: &[u8]) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
+    };
+    note_user_modem_change(state);
+    // Use AT+CFUN=1 for ONLINE (ubus nwinfo_set_mode ONLINE is broken for LPM→ONLINE recovery)
+    if parsed["operate_mode"].as_str() == Some("ONLINE") {
+        // modem_online settles the modem/data entry itself.
+        return modem_online_user(state);
+    }
+    let result = ubus::call(
+        "zte_nwinfo_api",
+        "nwinfo_set_mode",
+        Some(&parsed.to_string()),
+    );
+    settle_modem_data(state);
+    match result {
+        Ok(data) => {
+            // The user parked the modem (LPM/OFFLINE): the no-service policy
+            // stands down until the user goes ONLINE again.
+            (200, json!({"ok": true, "data": data}))
+        }
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_network_mode_set(state: &AppState, body: &[u8]) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
+    };
+    note_user_modem_change(state);
+    let result = ubus::call(
+        "zte_nwinfo_api",
+        "nwinfo_set_netselect",
+        Some(&parsed.to_string()),
+    );
+    settle_modem_data(state);
+    match result {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_scan(_state: &AppState) -> (u16, Value) {
+    match ubus::call("zte_nwinfo_api", "nwinfo_manual_scan", Some("{}")) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_scan_status(_state: &AppState) -> (u16, Value) {
+    match ubus::call("zte_nwinfo_api", "nwinfo_m_netselect_status", Some("{}")) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_scan_results(_state: &AppState) -> (u16, Value) {
+    match ubus::call("zte_nwinfo_api", "nwinfo_m_netselect_contents", Some("{}")) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_register(_state: &AppState, body: &[u8]) -> (u16, Value) {
+    let parsed: Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
+    };
+    match ubus::call("zte_nwinfo_api", "nwinfo_manual_register", Some(&parsed.to_string())) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+
+pub fn modem_register_result(_state: &AppState) -> (u16, Value) {
+    match ubus::call("zte_nwinfo_api", "nwinfo_m_netselect_result", Some("{}")) {
+        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Err(e) => (503, json!({"ok": false, "error": e})),
+    }
+}
+

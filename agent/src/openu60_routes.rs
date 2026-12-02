@@ -142,6 +142,43 @@ no-resolv
         (&Method::Post, "/api/sms/forward/log/clear") => crate::openu60_sms_forward::log_clear(state),
         (&Method::Post, "/api/sms/forward/retry") => crate::openu60_sms_forward::retry_forward(state, body),
 
+
+        // ---- Modem / mobile network ----
+        (&Method::Get, "/api/modem/data") => crate::openu60_modem::modem_data_get(state),
+        (&Method::Put, "/api/modem/data") => crate::openu60_modem::modem_data_set(state, body),
+        (&Method::Post, "/api/modem/online") => crate::openu60_modem::modem_online_user(state),
+        (&Method::Post, "/api/modem/airplane") => crate::openu60_modem::modem_airplane(state, body),
+        (&Method::Put, "/api/modem/network-mode") => crate::openu60_modem::modem_network_mode_set(state, body),
+        (&Method::Post, "/api/modem/scan") => crate::openu60_modem::modem_scan(state),
+        (&Method::Get, "/api/modem/scan/status") => crate::openu60_modem::modem_scan_status(state),
+        (&Method::Get, "/api/modem/scan/results") => crate::openu60_modem::modem_scan_results(state),
+        (&Method::Post, "/api/modem/register") => crate::openu60_modem::modem_register(state, body),
+        (&Method::Get, "/api/modem/register/result") => crate::openu60_modem::modem_register_result(state),
+        (&Method::Get, "/api/modem/status") => {
+            match crate::ubus::uci_get("zte_nwinfo.sys_info.operate_mode") {
+                Ok(mode) => (200, json!({"ok": true, "data": {"operate_mode": mode}})),
+                Err(e) => (503, json!({"ok": false, "error": e})),
+            }
+        },
+        (&Method::Get, "/api/network/wan") => {
+            match crate::ubus::call("network.interface.zte_wan", "status", Some("{}")) {
+                Ok(v) => (200, json!({"ok": true, "data": v})),
+                Err(e) => (503, json!({"ok": false, "error": e})),
+            }
+        },
+        (&Method::Get, "/api/network/wan6") => {
+            match crate::ubus::call("network.interface.zte_wan6", "status", Some("{}")) {
+                Ok(v) => (200, json!({"ok": true, "data": v})),
+                Err(e) => (503, json!({"ok": false, "error": e})),
+            }
+        },
+        (&Method::Get, "/api/network/lan-status") => {
+            match crate::ubus::call("network.interface.lan", "status", Some("{}")) {
+                Ok(v) => (200, json!({"ok": true, "data": v})),
+                Err(e) => (503, json!({"ok": false, "error": e})),
+            }
+        },
+
         _ => return None,
     };
     Some(r)
