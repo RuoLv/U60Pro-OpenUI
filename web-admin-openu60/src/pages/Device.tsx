@@ -32,11 +32,22 @@ import {
   toast,
 } from '../components/ui'
 
+/**
+ * B31 has no runtime USB switch: `zwrt_bsp.usb` exposes only `list`, and the
+ * gadget composition is fixed at boot by the `usb_op` line in /etc/rc.local.
+ * These two entries report what the firmware currently has, nothing more.
+ */
 const USB_MODES = [
-  { value: 'charge', label: '仅充电' },
-  { value: 'rndis', label: '网络共享 (RNDIS)' },
+  { value: 'user', label: '网络共享 (RNDIS)' },
   { value: 'debug', label: '调试 (ADB)' },
 ] as const
+
+/** The firmware's `active_mode` mapped onto the labels above. */
+function usbModeValue(active: string | undefined, adb: boolean): string {
+  if (adb) return 'debug'
+  if (!active || active === 'rndis' || active === 'ecm') return 'user'
+  return active
+}
 
 export default function DevicePage() {
   const system = useAsync(() => api.get('/api/device/system'), [])
@@ -163,9 +174,11 @@ export default function DevicePage() {
   const [usbBusy, setUsbBusy] = useState(false)
   const [adbOpen, setAdbOpen] = useState(false)
 
+  const usbAdb = Boolean((usb.data?.composition_functions ?? []).includes('ffs.adb'))
+  const usbCurrent = usbModeValue(String(usb.data?.active_mode ?? ''), usbAdb)
   useEffect(() => {
-    if (usb.data?.mode) setUsbMode(String(usb.data.mode))
-  }, [usb.data])
+    setUsbMode(usbCurrent)
+  }, [usbCurrent])
 
   const switchUsbMode = async (mode: string) => {
     setUsbBusy(true)
@@ -388,26 +401,23 @@ export default function DevicePage() {
               />
             </dl>
 
-            <div className="flex items-end gap-2 border-t border-slate-100 pt-3 dark:border-white/5">
-              <div className="flex-1">
-                <Field label="USB 模式" hint="选择「调试 (ADB)」将开启 ADB 调试接口">
-                  <Select value={usbMode} onChange={(e) => setUsbMode(e.target.value)}>
-                    {USB_MODES.map((m) => (
-                      <option key={m.value} value={m.value}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
-              </div>
-              <Button
-                size="sm"
-                loading={usbBusy}
-                disabled={!usbMode || usbMode === String(usb.data?.mode ?? '')}
-                onClick={applyUsbMode}
+            <div className="border-t border-slate-100 pt-3 dark:border-white/5">
+              <Field
+                label="USB 模式"
+                hint="本固件的 USB 组合在开机时由 rc.local 的 usb_op 决定，运行时无法切换"
               >
-                切换
-              </Button>
+                <Select value={usbMode || usbCurrent} disabled>
+                  {USB_MODES.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <div className="mt-2 text-xs text-slate-400">
+                需要 ADB 时，把 <span className="font-mono">echo 1 &gt; /sys/class/android_usb/android0/usb_op</span> 写进
+                rc.local 并重启。
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-white/5">

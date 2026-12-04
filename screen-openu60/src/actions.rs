@@ -11,16 +11,6 @@ use crate::data::{Api, REFRESH};
 use crate::model::Status;
 use crate::pages::Action;
 
-const MODE_FILE: &str = "/data/local/tmp/wifi_mode.conf";
-
-/// (ssid, psk) of the last repeater network the router used.
-pub fn last_relay() -> Option<(String, String)> {
-    let text = std::fs::read_to_string(MODE_FILE).ok()?;
-    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
-    let ssid = get("ssid");
-    (!ssid.is_empty()).then(|| (ssid, get("psk")))
-}
-
 fn toast(status: &Arc<Mutex<Status>>, text: impl Into<String>) {
     status.lock().unwrap().toast = Some((text.into(), Instant::now()));
 }
@@ -37,81 +27,75 @@ pub fn run(action: Action, status: Arc<Mutex<Status>>) {
         let mut api = Api::new();
         let snapshot = status.lock().unwrap().clone();
         let msg = match action {
-            Action::SetMode(mode) => {
-                if mode == "hotspot" {
-                    result(api.send("PUT", "/api/wifi/wan/mode", json!({"mode": "hotspot"})), "已切到热点模式，用 SIM 卡上网", "切换失败")
-                } else {
-                    // Keep the network in use; otherwise the last one the router joined.
-                    let target = if snapshot.wifi_uplink && !snapshot.relay_ssid.is_empty() {
-                        last_relay().filter(|(s, _)| *s == snapshot.relay_ssid).or_else(|| Some((snapshot.relay_ssid.clone(), String::new())))
-                    } else {
-                        last_relay()
-                    };
-                    match target {
-                        Some((ssid, psk)) => {
-                            status.lock().unwrap().relay_connecting = true;
-                            let r = api.send("PUT", "/api/wifi/wan/mode", json!({"mode": mode, "ssid": ssid, "psk": psk}));
-                            status.lock().unwrap().relay_connecting = false;
-                            let ok = if mode == "client" { format!("已切到「连接 Wi-Fi」，热点关闭，手机请连「{ssid}」") } else { format!("已切到「Wi-Fi 中继」：{ssid}") };
-                            result(r, &ok, "切换失败，换一个网络试试")
-                        }
-                        None => "还没连过 Wi-Fi，请在下面选一个网络".to_string(),
-                    }
+            Action::MobileData(on) => {
+                let r = api.send("PUT", "/api/modem/data", json!({
+                    "cid": 1,
+                    "connect_mode": 1,
+                    "roam_enable": 0,
+                    "enable": if on { 1 } else { 0 },
+                }));
+                match r {
+                    Some(_) => { status.lock().unwrap().mobile_data = on; String::new() }
+                    None => "移动数据切换失败".to_string(),
                 }
             }
-            Action::RelayScan => {
-                status.lock().unwrap().scanning = true;
-                let _ = api.send("POST", "/api/wifi/wan/scan", json!({}));
-                std::thread::sleep(std::time::Duration::from_secs(4));
-                let nets = api.get("/api/wifi/wan/scan");
-                let mut s = status.lock().unwrap();
-                s.scanning = false;
-                if let Some(list) = nets.as_ref().and_then(|v| v["networks"].as_array().cloned()) {
-                    let mut seen = std::collections::HashSet::new();
-                    s.scan = list
-                        .iter()
-                        .filter_map(|n| {
-                            let ssid = n["ssid"].as_str()?.to_string();
-                            (!ssid.is_empty() && seen.insert(ssid.clone())).then(|| crate::model::Net {
-                                ssid,
-                                signal: n["signal"].as_i64().unwrap_or(-90) as i32,
-                                secure: n["security"].as_str().map(|v| !v.is_empty() && v != "open" && v != "none").unwrap_or(true),
-                                freq: n["freq"].as_u64().unwrap_or(0) as u32,
-                            })
-                        })
-                        .collect();
-                    s.scan.sort_by(|a, b| b.signal.cmp(&a.signal));
-                    String::new()
-                } else {
-                    "扫描失败".to_string()
+            Action::SimSlot(slot) => {
+                let r = api.send("POST", "/api/sim/slot", json!({ "slot": slot }));
+                match r {
+                    Some(_) => format!("正在切换到卡 {slot}，等网络重新注册"),
+                    None => "切换失败".to_string(),
                 }
             }
-            Action::RelayJoin(ssid, known) => {
-                if !known {
-                    // The Wi-Fi page raises RelayAskPassword for unknown networks, so
-                    // this branch is only reached if a caller builds RelayJoin(false).
-                    format!("「{ssid}」需要密码")
-                } else {
-                    let psk = last_relay().filter(|(s, _)| *s == ssid).map(|(_, p)| p).unwrap_or_default();
-                    // Joining from the screen keeps the hotspot unless "连接 Wi-Fi" is chosen.
-                    let mode = if snapshot.uplink_mode == "client" { "client" } else { "repeater" };
-                    status.lock().unwrap().relay_connecting = true;
-                    let r = api.send("PUT", "/api/wifi/wan/mode", json!({"mode": mode, "ssid": ssid, "psk": psk}));
-                    status.lock().unwrap().relay_connecting = false;
-                    result(r, &format!("已连上「{ssid}」"), "连接失败")
+            Action::ResetDay(delta) => {
+                let day = (snapshot.reset_day as i32 + delta).clamp(1, 31) as u32;
+                let r = api.send("PUT", "/api/data-usage/reset-day", json!({ "reset_day": day }));
+                match r {
+                    Some(_) => { status.lock().unwrap().reset_day = day as u8; String::new() }
+                    None => "设置失败".to_string(),
+                }
+            }
+            Action::DataRoaming(on) => {
+                let r = api.send("PUT", "/api/modem/data", json!({
+                    "cid": 1,
+                    "connect_mode": 1,
+                    "roam_enable": if on { 1 } else { 0 },
+                    "enable": if snapshot.mobile_data { 1 } else { 0 },
+                }));
+                match r {
+                    Some(_) => { status.lock().unwrap().data_roaming = on; String::new() }
+                    None => "设置失败".to_string(),
+                }
+            }
+            Action::NetSelect(mode) => {
+                let r = api.send("PUT", "/api/modem/network-mode", json!({ "net_select": mode }));
+                match r {
+                    Some(_) => { status.lock().unwrap().net_select = mode; "网络模式已切换，等调制解调器重新注册".to_string() }
+                    None => "切换失败".to_string(),
                 }
             }
             Action::ChargeLimitToggle => {
-                let on = !snapshot.charge_limit_enabled;
-                let r = api.send("PUT", "/api/device/charge-control", json!({"charge_limit_enabled": on, "charge_limit": snapshot.charge_limit.max(50)}));
-                if r.is_some() { status.lock().unwrap().charge_limit_enabled = on; }
-                result(r, if on { "已打开直供电" } else { "已关闭直供电" }, "设置失败")
+                // "直供电" is the firmware's direct_power_supply_mode, controlled
+                // through the manual stop flag. Toggling the limit policy instead
+                // only stops charging once the battery reaches the limit, which is
+                // why the switch looked like it did nothing at 75%.
+                let on = !snapshot.direct_supply;
+                let r = api.send("PUT", "/api/device/charge-control", json!({"charging_stopped": on}));
+                if r.is_some() { status.lock().unwrap().direct_supply = on; }
+                match r {
+                    Some(_) => if on { "已打开直供电".to_string() } else { "已关闭直供电".to_string() },
+                    None => "设置失败".to_string(),
+                }
             }
             Action::ChargeLimit(delta) => {
                 let limit = (snapshot.charge_limit as i32 + delta).clamp(50, 100) as u32;
-                status.lock().unwrap().charge_limit = limit;
+                // Only publish the new limit once the agent confirms it. A local
+                // write followed by a failed PUT made the number jump and snap
+                // back on the next poll, which read as "the limit does not stick".
                 let r = api.send("PUT", "/api/device/charge-control", json!({"charge_limit": limit, "charge_limit_enabled": snapshot.charge_limit_enabled}));
-                if r.is_none() { "设置失败".to_string() } else { String::new() }
+                match r {
+                    Some(_) => { status.lock().unwrap().charge_limit = limit; String::new() }
+                    None => "设置失败".to_string(),
+                }
             }
             Action::PowerbankToggle => {
                 let on = !snapshot.powerbank;

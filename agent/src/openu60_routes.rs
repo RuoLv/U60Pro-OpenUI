@@ -84,6 +84,8 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> Opti
         // ---- SIM / USSD / STK ----
         (&Method::Get, "/api/sim/info") => crate::openu60_sim::sim_info(state),
         (&Method::Get, "/api/sim/imei") => crate::openu60_sim::sim_imei(state),
+        (&Method::Get, "/api/sim/slot") => crate::openu60_sim::sim_slot(state),
+        (&Method::Post, "/api/sim/slot") => crate::openu60_sim::sim_slot_switch(state, body),
         (&Method::Post, "/api/sim/pin/verify") => crate::openu60_sim::sim_pin_verify(state, body),
         (&Method::Post, "/api/sim/pin/change") => crate::openu60_sim::sim_pin_change(state, body),
         (&Method::Post, "/api/sim/pin/mode") => crate::openu60_sim::sim_pin_mode(state, body),

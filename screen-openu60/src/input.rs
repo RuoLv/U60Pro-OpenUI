@@ -5,6 +5,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::gfx::{H, W};
@@ -67,18 +68,71 @@ pub fn touch(tx: Sender<Event>, rotate: bool) {
     });
 }
 
-/// Power key thread: reports each press with its duration.
+/// A hold this long fires the long-press event *while the key is still down*, so
+/// the power menu (or the stock-to-our-screen switch) opens without waiting for
+/// the release. Keep in sync with `MENU_MS` in main.rs.
+const HOLD_FIRE_MS: u64 = 1000;
+
+/// Power key thread: reports short presses on release, and long presses as soon
+/// as they reach `HOLD_FIRE_MS`. A press that reaches that point reports once and
+/// is not reported again on release.
 pub fn power(tx: Sender<Event>) {
     let mut pressed: Option<Instant> = None;
+    let mut fired = false;
     records(POWER_DEV, |typ, code, val| {
-        if typ == 1 && code == KEY_POWER {
-            if val == 1 {
+        if typ != 1 || code != KEY_POWER {
+            return;
+        }
+        match val {
+            1 => {
                 pressed = Some(Instant::now());
-            } else if val == 0 {
-                if let Some(t) = pressed.take() {
+                fired = false;
+            }
+            0 => {
+                let Some(t) = pressed.take() else { return };
+                if !fired {
+                    let _ = tx.send(Event::Power(t.elapsed().as_millis() as u64));
+                }
+                fired = false;
+            }
+            _ => {}
+        }
+    });
+}
+
+/// Same as `power`, but also emits the hold event by itself. `records` blocks on
+/// the device, so the timer runs on its own thread.
+pub fn power_with_hold(tx: Sender<Event>) {
+    let down: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    {
+        let down = Arc::clone(&down);
+        let tx = tx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let mut slot = down.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(t) = *slot {
+                if t.elapsed().as_millis() as u64 >= HOLD_FIRE_MS {
+                    *slot = None;
+                    drop(slot);
+                    let _ = tx.send(Event::Power(HOLD_FIRE_MS));
+                }
+            }
+        });
+    }
+    records(POWER_DEV, |typ, code, val| {
+        if typ != 1 || code != KEY_POWER {
+            return;
+        }
+        let mut slot = down.lock().unwrap_or_else(|e| e.into_inner());
+        match val {
+            1 => *slot = Some(Instant::now()),
+            0 => {
+                if let Some(t) = slot.take() {
+                    // Not yet a hold: report the short press now that it ended.
                     let _ = tx.send(Event::Power(t.elapsed().as_millis() as u64));
                 }
             }
+            _ => {}
         }
     });
 }

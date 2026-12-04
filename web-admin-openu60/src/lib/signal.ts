@@ -189,6 +189,12 @@ function buildScc(
   return { scc, pccBandwidth }
 }
 
+/** Drop a leading band prefix the firmware sometimes includes ("n41" / "B3"). */
+function stripPrefix(v: unknown, prefix: string): string {
+  const s = str(v).trim()
+  return s.toLowerCase().startsWith(prefix) ? s.slice(1) : s
+}
+
 export function parseSignal(data: any): ParsedSignal {
   const d = data ?? {}
 
@@ -202,7 +208,7 @@ export function parseSignal(data: any): ParsedSignal {
     rsrq: parseDouble(d.nr5g_rsrq),
     sinr: parseDouble(d.nr5g_snr),
     rssi: parseDouble(d.nr5g_rssi),
-    band: str(d.nr5g_action_band),
+    band: stripPrefix(d.nr5g_action_band, 'n'),
     pci: str(d.nr5g_pci),
     cellID: str(d.nr5g_cell_id),
     channel: str(d.nr5g_action_channel),
@@ -219,7 +225,7 @@ export function parseSignal(data: any): ParsedSignal {
     sinr: parseDouble(d.lte_snr),
     rssi: parseDouble(d.lte_rssi),
     pci: str(d.lte_pci),
-    band: str(d.wan_active_band),
+    band: stripPrefix(d.wan_active_band, 'b'),
     earfcn: str(d.wan_active_channel),
     bandwidth: lteScc.pccBandwidth,
     cellID: str(d.cell_id),

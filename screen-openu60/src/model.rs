@@ -21,6 +21,19 @@ pub struct Status {
     pub up_hist: Vec<f32>,
     pub today_bytes: f64,
     pub month_bytes: f64,
+    pub total_bytes: f64,
+    /// Per-period rx/tx for the traffic page.
+    pub day_rx: f64,
+    pub day_tx: f64,
+    pub month_rx: f64,
+    pub month_tx: f64,
+    pub total_rx: f64,
+    pub total_tx: f64,
+    /// The firmware's monthly allowance and the percentage that warns.
+    pub limit_bytes: f64,
+    pub limit_enabled: bool,
+    /// Day of the month the cycle restarts, from the firmware.
+    pub reset_day: u8,
     pub clients: u32,
     pub clients_band: String, // "5G" / "2.4G" / "混合"
     pub battery: u8,
@@ -34,21 +47,8 @@ pub struct Status {
     /// Messages, newest first (read for the SMS page while the screen is on).
     pub sms: Vec<Sms>,
     pub sms_loaded: bool,
-    /// Uplink over Wi-Fi instead of the cellular network.
-    pub wifi_uplink: bool,
-    /// The router's internet mode: "hotspot" (SIM), "repeater" (home Wi-Fi + own hotspot),
-    /// "client" (home Wi-Fi, own hotspot off).
-    pub uplink_mode: String,
-    pub wifi_uplink_signal: i32,
     /// Data received from the router at least once.
     pub live: bool,
-    // Wi-Fi repeater
-    pub relay_ssid: String,
-    pub relay_freq: u32,
-    pub relay_last_ssid: String,
-    pub relay_connecting: bool,
-    pub scan: Vec<Net>,
-    pub scanning: bool,
     // Charging
     pub battery_temp_c: f32,
     pub battery_watts: f32,
@@ -56,8 +56,24 @@ pub struct Status {
     pub charge_limit: u32,
     pub powerbank: bool,
     pub charger_connected: bool,
+    /// The firmware's `direct_power_supply_mode`: charging is deliberately off
+    /// and the device runs from the charger. Only meaningful while plugged in.
+    pub direct_supply: bool,
     /// The firmware's USB mode: "user" (network sharing), "debug" (ADB) or "charging".
     pub usb_mode: String,
+    // Mobile data / network mode
+    /// Mobile data connection is up (the data call is connected).
+    pub mobile_data: bool,
+    /// The firmware's net_select, e.g. "WL_AND_5G".
+    pub net_select: String,
+    /// Modem is online (not in low-power/airplane).
+    pub modem_online: bool,
+    /// Data roaming is allowed (`roam_enable`).
+    pub data_roaming: bool,
+    /// The active SIM slot (1 = pull-out tray, 2 = built-in) and what each holds.
+    pub sim_slot: u8,
+    pub sim_dual: bool,
+    pub sim_slots: Vec<SimSlot>,
     /// Whether a USB cable is in (Type-C CC detected); None until the first reading.
     pub usb_cable: Option<bool>,
     /// Set when a cable is plugged in: show the USB choices for a while.
@@ -88,6 +104,17 @@ pub struct ClockInfo {
     pub time_auto: bool,
     pub last_sync: u64,
     pub sync_error: String,
+}
+
+/// One SIM slot as the firmware reports it.
+#[derive(Clone, Default, Debug)]
+pub struct SimSlot {
+    pub id: u8,
+    /// "tray" for the pull-out socket, "builtin" for the soldered eSIM.
+    pub kind: String,
+    pub ready: bool,
+    pub provisioned: bool,
+    pub carrier: String,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -139,6 +166,16 @@ impl Status {
             up_hist: up,
             today_bytes: 6.35e9,
             month_bytes: 28.8e9,
+            total_bytes: 549e9,
+            day_rx: 6.1e9,
+            day_tx: 0.25e9,
+            month_rx: 28.1e9,
+            month_tx: 0.7e9,
+            total_rx: 535e9,
+            total_tx: 14e9,
+            limit_bytes: 200e9,
+            limit_enabled: true,
+            reset_day: 6,
             clients: 2,
             clients_band: "5G".into(),
             battery: 74,
@@ -157,27 +194,25 @@ impl Status {
                 Sms { id: 2, number: "+61 412 345 678".into(), text: "晚上一起吃饭吗".into(), time: "11-11 17:05".into(), incoming: true, unread: false },
             ],
             sms_loaded: true,
-            wifi_uplink: true,
-            uplink_mode: "repeater".into(),
-            wifi_uplink_signal: -56,
             live: true,
-            relay_ssid: "Home-5G".into(),
-            relay_freq: 5180,
-            relay_last_ssid: "Home-5G".into(),
-            relay_connecting: false,
-            scan: vec![
-                Net { ssid: "Home-5G".into(), signal: -52, secure: true, freq: 5180 },
-                Net { ssid: "Cafe Free WiFi".into(), signal: -67, secure: false, freq: 2437 },
-                Net { ssid: "Office".into(), signal: -74, secure: true, freq: 2412 },
-            ],
-            scanning: false,
             battery_temp_c: 28.0,
             battery_watts: 1.2,
             charge_limit_enabled: true,
             charge_limit: 80,
             powerbank: false,
             charger_connected: false,
+            direct_supply: false,
             usb_mode: "user".into(),
+            mobile_data: true,
+            net_select: "WL_AND_5G".into(),
+            modem_online: true,
+            data_roaming: false,
+            sim_slot: 2,
+            sim_dual: true,
+            sim_slots: vec![
+                SimSlot { id: 1, ready: false, provisioned: false, carrier: String::new(), kind: "tray".into() },
+                SimSlot { id: 2, ready: true, provisioned: true, carrier: "CMCC".into(), kind: "builtin".into() },
+            ],
             usb_cable: None,
             usb_prompt: None,
             hotspot_ssid: "U60Pro-8A2F".into(),
@@ -260,6 +295,28 @@ pub fn quality(rsrp: f32, sinr: f32) -> (&'static str, u8) {
     } else {
         ("信号很差", 3)
     }
+}
+
+/// Signal strength as 0-100 %, from RSRP with SINR as a quality modifier.
+///
+/// RSRP alone maps linearly from the 3GPP "cell edge" (-120 dBm) to "excellent"
+/// (-70 dBm). SINR then scales the result between 0.7x (0 dB, unusable) and 1.0x
+/// (20 dB and above), so two cells with the same RSRP but different interference
+/// do not read the same. A missing RSRP (0.0) yields 0.
+///
+/// -70 rather than -80 for the top: on this device a sighted cell sits at
+/// -55…-65 dBm, so -80 pinned the ring at 100 % almost everywhere.
+pub fn signal_percent(rsrp: f32, sinr: f32) -> f32 {
+    if rsrp >= 0.0 {
+        return 0.0;
+    }
+    let level = ((rsrp + 120.0) / 50.0).clamp(0.0, 1.0);
+    let quality = if sinr <= 0.0 {
+        0.7
+    } else {
+        (0.7 + (sinr / 20.0).min(1.0) * 0.3) as f32
+    };
+    (level * quality * 100.0).clamp(0.0, 100.0)
 }
 
 /// NR channel bandwidths (TS 38.101), in MHz.

@@ -284,3 +284,126 @@ SIM Toolkit menu`，`command_id` 每次相同。原因是 modem 没有应答 STK
 5. **Cargo 在 IPv6 半开连接上会长时间卡在 “Blocking”，看起来像死机。**
    设置 `CARGO_HTTP_MULTIPLEXING=false` 后恢复；`cargo fetch` 的进度输出也会被
    `| tail` 缓冲，误以为没在下载。
+
+## 2026-12-03：功能可用性分析（模拟环境）
+
+设备不在手边，用模拟环境验证。方法见本文末尾“模拟测试”。
+
+### 结论：UI 与路由完整，风险全在设备侧
+
+| 层 | 状态 |
+|---|---|
+| UI 调用的 131 个 (方法, 路径) | 全部有 agent 路由，0 缺失（`scripts/check-openu60-contract.py`）|
+| 网页端 10 个页面 | 全部渲染，无 JS 错误（Playwright + 系统 Chrome）|
+| 充电限制交互 | 开关 → 选 70% → 保存，PUT 正确，toast 正确，刷新后保持 |
+| Wi-Fi 中继 API | 契约与屏幕解析完全一致，状态机正确 |
+
+### 充电百分比“调不动”：两个原因
+
+**1. 屏幕端乐观更新（已修）**
+
+`screen-openu60/src/actions.rs` 先写本地 `status.charge_limit` 再发 PUT；
+`data.rs` 每 15 秒用服务端值覆盖。PUT 失败时数字跳一下再弹回，看起来像没生效。
+改为**服务端确认后才更新**。
+
+**2. agent 把配置保存绑死在硬件命令上（已修）**
+
+`ChargeLimitEnforcer::update()` 原来无条件执行
+`ubus call zwrt_bsp.charger set` 并轮询确认，失败就整体回滚并返回 503。
+B31 上只要 `zwrt_bsp.charger.set` 不可用或字段不同，**连百分比都保存不了**。
+
+改为把两者拆开：
+
+- **配置**（`charge_limit` / `hysteresis` / `enabled`）总是先持久化，成功即返回；
+  硬件执行失败写入 `last_error`，由 enforcer 下次 tick 重试。
+- **显式停止/继续**（`charging_stopped`）仍必须验证，失败就报错，不谎报成功。
+
+新增三个测试：`hardware_failure_still_saves_the_policy`、
+`manual_command_failure_is_reported`、`limit_saves_even_when_the_charger_is_unreadable`。
+
+### 修掉的两个既有 bug
+
+| 问题 | 位置 |
+|---|---|
+| 信号页频段显示 `nn41`（固件返回 `n41`，UI 又加前缀）| `web-admin-openu60/src/lib/signal.ts` |
+| 测试代码引用不存在的 `list`，导致 `cargo test` 编译失败 | `agent/src/openu60_sms_forward.rs` |
+
+### 发现的缺口
+
+- **网页面板没有 Wi-Fi 中继页面**，只有屏幕端有。`/api/wifi/wan/*` 路由齐全，
+  是 UI 没做。若要求“网页也能设中继”，需要补一个页面。
+- **`/api/stk/menu` 在真机上卡在 initializing**（测试卡不支持 STK），属已知问题。
+
+### 模拟测试
+
+```bash
+python3 tools/mock_openu60_agent.py --port 9090
+cd web-admin-openu60 && ZTE_AGENT_URL=http://127.0.0.1:9090 pnpm dev
+# 浏览器 http://localhost:5173 ，密码 test
+```
+
+`tools/mock_openu60_agent.py` 按 Rust 兼容层的字段形状返回，并真正实现
+充电限制、中继、USB 的状态变化，可跟随交互验证。
+
+`scripts/check-openu60-contract.py` 解析两个 UI 的调用点和 agent 的路由表，
+断言每个调用都有服务端，并列出被兼容层覆盖的原生路由。
+
+### 仍需真机确认
+
+| 项 | 命令 |
+|---|---|
+| 充电器接口 | `ubus -v list zwrt_bsp.charger`、`ubus call zwrt_bsp.charger list '{}'` |
+| 电池节点 | `ls /sys/class/power_supply/` |
+| Wi-Fi 接口 | `iw dev`、`uci show wireless` |
+| 中继实际连接 | `PUT /api/wifi/wan/mode` 后看 `wpa_supplicant`、`udhcpc` |
+
+## 2026-12-03 晚：移除 Wi-Fi 中继（前后端全部）
+
+真机验证结论：**B31 驱动不支持中继**，和固件实现无关。
+
+### 证据
+
+```bash
+iw phy phy0 info | grep -A2 "valid interface combinations"
+#   #{ managed } <= 2,            total <= 2
+#   #{ AP } <= 6,                 total <= 6
+#   #{ managed } <= 1, #{ AP } <= 1,  total <= 2   ← 关键
+```
+
+所有组合上限都是 `total <= 2`，**没有任何一条允许 2 个 AP + 1 个 managed**。
+
+| 组合 | 结果 |
+|---|---|
+| 2 AP（wlan0 + wlan2）+ managed | `command failed: No space left on device (-28)` |
+| 1 AP + managed | 成功，能连上 `LemonHouse_5G`，拿到 `192.168.31.54` |
+
+另外两个坑：
+
+- `iw` 报 -28 时**接口有时已经创建成功**，返回值不可信，必须查
+  `/sys/class/net/<iface>`。
+- 删掉 `wlan2` 建 station 后，`ubus call zwrt_wlan reload` **恢复不了 5G 热点**，
+  必须重启设备。
+
+### 删除范围
+
+| 层 | 删除内容 |
+|---|---|
+| agent | `wifi_uplink.rs`（2404 行）、`/api/wifi/uplink*` 路由、`main.rs` 的启动调用、`screen.rs` 的 uplink 记录、`screen_ipc.rs` 的 `uplink_record`/`uplink_reason`/`Job::Uplink*`、`openu60_sms_forward.rs` 的上游判断 |
+| openu60 兼容层 | `/api/wifi/wan/{status,scan,mode,connect,disconnect}`、`uplink_status`/`scan_networks`/`wan_update` |
+| OpenUI web-app | `UplinkTab.tsx`、NetworkGroup 标签、DevUIPage 入口、`api.ts` 方法与类型、i18n |
+| OpenU60 屏幕 | `pages/wifi.rs`（上网方式页）、`pages/keyboard.rs`（只服务中继）、Relay 相关 Action、`Status` 的中继字段、状态栏中继图标 |
+| 文档 | `docs/WIFI-UPLINK.md`、README、AGENT/SAFETY/DASHBOARD/OPENU60-UI/PLAN 的引用 |
+| mock | `mock_agent.py` 的 uplink stub |
+
+屏幕页面从 5 页减到 4 页：网络 / 短信 / 充电 / 设置。
+
+### 验证
+
+- `cargo zigbuild -p zte-agent` 干净
+- `cargo zigbuild`（screen）干净
+- agent 测试 **232 通过**（少了 9 个中继测试）
+- `npm run build`（web-app）通过
+- `check-i18n` 0 问题
+- `check-openu60-contract.py`：UI 全部调用都有路由
+- `check-api-contract.py` 仅剩 `/api/lan/download|upload` 报「无调用方」——
+  它们由 `web-admin-openu60` 使用，是脚本只扫 `web-app` 的盲区，不是回归

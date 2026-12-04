@@ -20,9 +20,7 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) {
     let line = format!("{:.0} dBm · SINR {:.1}", s.rsrp, s.sinr);
     c.text(FontId::Digits, &line, x + w - 14.0, y + 60.0, 14.0, palette::TEXT, Align::Right);
     let tag_x = x + 14.0 + c.fonts.measure(FontId::Digits, &s.net_type, 40.0) + 8.0;
-    if s.wifi_uplink {
-        c.text(FontId::Sans, &format!("经「{}」上网", crate::model::mode_name(&s.uplink_mode)), tag_x, y + 26.0, 10.0, palette::MINT, Align::Left);
-    } else if s.roaming {
+    if s.roaming {
         c.text(FontId::Sans, "漫游", tag_x, y + 26.0, 10.0, palette::AMBER, Align::Left);
     }
 
@@ -68,7 +66,18 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) {
     c.text(FontId::Sans, "电池", x + 14.0, y + 20.0, 12.0, palette::DIM, Align::Left);
     let a = c.text(FontId::Digits, &s.battery.to_string(), x + 14.0, y + 52.0, 32.0, palette::WHITE, Align::Left);
     c.text(FontId::Sans, "%", x + 17.0 + a, y + 52.0, 11.0, palette::DIM, Align::Left);
-    let state = if s.charging { "正在充电" } else if s.powerbank { "反向供电中" } else { "未接电源" };
+    // Charging, plugged-but-idle (direct supply or too little power), or unplugged.
+    let state = if s.powerbank {
+        "反向供电中"
+    } else if s.direct_supply {
+        "直供电 · 未充电"
+    } else if s.charging {
+        "正在充电"
+    } else if s.charger_connected {
+        "已接电源 · 未充电"
+    } else {
+        "未接电源"
+    };
     c.text(FontId::Sans, state, x + 14.0, y + 68.0, 11.0, palette::DIM, Align::Left);
     if let Some(hrs) = s.battery_hours {
         c.text(FontId::Sans, &format!("约可用 {hrs:.0} 小时"), x + w - 14.0, y + 20.0, 11.0, palette::DIM, Align::Right);

@@ -631,7 +631,6 @@ impl SmsForwarder {
     /// through home Wi-Fi with mobile data switched off.
     fn internet_up(&self) -> bool {
         self.wan_connected.load(Ordering::Relaxed)
-            || crate::wifi_uplink::summary().map(|s| s.enabled).unwrap_or(false)
             || std::fs::read_to_string("/proc/net/route").is_ok_and(|t| has_non_cellular_default_route(&t))
     }
 
@@ -1408,7 +1407,7 @@ mod tests {
             "id": "7", "tag": "1", "date": "26,11,07,19,33,30,+32",
             "number": encode_ucs2_hex(NUMBER), "content": encode_ucs2_hex("Hello 你好"),
         })];
-        let out = decode_new(&list, 0);
+        let out = decode_new(&items, 0);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].sender, NUMBER);
         assert_eq!(out[0].content, "Hello 你好");

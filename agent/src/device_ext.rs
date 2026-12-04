@@ -100,7 +100,17 @@ pub fn device_battery_detail(_state: &AppState) -> (u16, Value) {
 
 pub fn device_charger(_state: &AppState) -> (u16, Value) {
     match ubus::call("zwrt_bsp.charger", "list", Some("{}")) {
-        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Ok(mut data) => {
+            // `charger list` caches `otg_powerbank_state` and keeps reporting 1
+            // after powerbank was switched off. `powerbank get state` is the
+            // live value, so prefer it whenever it answers.
+            if let Ok(pb) = ubus::call("zwrt_bsp.powerbank", "get", Some(r#"{"property":"state"}"#)) {
+                if let Some(state) = pb.get("state").and_then(|v| v.as_i64()) {
+                    data["otg_powerbank_state"] = json!(state);
+                }
+            }
+            (200, json!({"ok": true, "data": data}))
+        }
         Err(e) => (503, json!({"ok": false, "error": e})),
     }
 }

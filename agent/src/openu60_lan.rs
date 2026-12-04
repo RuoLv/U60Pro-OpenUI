@@ -27,16 +27,14 @@ pub fn ping() -> (u16, Value) {
 }
 
 /// GET /api/lan/download?size=N — streams N bytes of zeros.
-/// Called before body is read; responds directly on the request.
-pub fn download(request: Request, size: usize) {
+/// Called before body is read; responds directly on the request. The CORS
+/// headers have to be added here: this path skips the shared `respond()`, and
+/// without them the browser blocks the body and the test reports "Failed to fetch".
+pub fn download(request: Request, size: usize, cors: Vec<Header>) {
     let reader = ZeroReader { remaining: size };
-    let response = Response::new(
-        StatusCode(200),
-        vec![Header::from_bytes("Content-Type", "application/octet-stream").unwrap()],
-        reader,
-        Some(size),
-        None,
-    );
+    let mut headers = vec![Header::from_bytes("Content-Type", "application/octet-stream").unwrap()];
+    headers.extend(cors);
+    let response = Response::new(StatusCode(200), headers, reader, Some(size), None);
     let _ = request.respond(response);
 }
 

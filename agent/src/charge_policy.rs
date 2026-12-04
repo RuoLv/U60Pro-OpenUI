@@ -241,35 +241,53 @@ impl ChargeLimitEnforcer {
         if !(50..=100).contains(&policy.limit) || !(1..=20).contains(&policy.hysteresis) {
             return Err("limit must be 50-100 and hysteresis must be 1-20".into());
         }
+        // A configuration change and a hardware action are separate promises.
+        // The limit is worth saving even on firmware whose charger cannot be
+        // commanded (B31 removed parts of zwrt_bsp.charger): the enforcer keeps
+        // retrying, and the error is reported through last_error. An explicit
+        // manual stop/resume, by contrast, must be verified — reporting success
+        // for a command the modem refused would be a lie.
+        let manual = update.charging_stopped;
         let result = (|| {
-            let before = self.hardware.snapshot()?;
-            let stopped = update
-                .charging_stopped
-                .unwrap_or_else(|| desired(&policy, before));
-            // Always verify an explicit manual command, even if the read already
-            // matches. Failed mutations never report a successful configuration.
-            if let Err(error) = self.hardware.set_stopped(stopped) {
-                let rollback = self.hardware.set_stopped(before.stopped);
-                return Err(format!(
-                    "{error}; restore previous charging state: {rollback:?}"
-                ));
-            }
             if policy_changed {
-                if let Err(error) = self.hardware.persist(&policy) {
-                    let hardware_restore = self.hardware.set_stopped(before.stopped);
-                    let storage_restore = self.hardware.persist(&state.policy);
-                    return Err(format!("{error}; restore charger: {hardware_restore:?}; restore policy: {storage_restore:?}"));
-                }
+                self.hardware.persist(&policy)?;
+                state.policy = policy;
+                state.manual_override = if manual.is_some() { false } else { state.manual_override };
             }
-            state.policy = policy;
-            state.manual_override = update.charging_stopped.unwrap_or(if policy_changed {
-                false
-            } else {
-                state.manual_override
-            });
+            let snapshot = self.hardware.snapshot();
+            let hardware_error = match snapshot {
+                Ok(before) => {
+                    let stopped = manual.unwrap_or_else(|| desired(&state.policy, before));
+                    match self.hardware.set_stopped(stopped) {
+                        Ok(()) => None,
+                        // A manual command failed: undo nothing (nothing changed)
+                        // and report it, so the caller does not claim success.
+                        Err(error) if manual.is_some() => {
+                            return Err(format!("{error}; charging state was not changed"));
+                        }
+                        // Enforcement could not run now; the next tick retries.
+                        Err(error) => Some(error),
+                    }
+                }
+                Err(error) if manual.is_some() => {
+                    return Err(format!("{error}; charging state was not changed"));
+                }
+                Err(error) => Some(error),
+            };
+            // An explicit stop/resume pins the charger until the user changes the
+            // policy: the enforcer leaves it alone. A config change clears the pin
+            // so the new limit takes effect on the next tick.
+            state.manual_override = match manual {
+                Some(_) => true,
+                None if policy_changed => false,
+                None => state.manual_override,
+            };
+            state.last_error = hardware_error;
             Ok(())
         })();
-        state.last_error = result.as_ref().err().cloned();
+        if let Err(error) = &result {
+            state.last_error = Some(error.clone());
+        }
         result
     }
 }
@@ -282,9 +300,13 @@ mod tests {
         writes: Arc<Mutex<Vec<bool>>>,
         fail_write: bool,
         fail_save: bool,
+        fail_snapshot: bool,
     }
     impl Charger for Fake {
         fn snapshot(&self) -> Result<Snapshot, String> {
+            if self.fail_snapshot {
+                return Err("battery capacity sensor is unavailable".into());
+            }
             Ok(*self.snapshot.lock().unwrap())
         }
         fn set_stopped(&self, value: bool) -> Result<(), String> {
@@ -314,6 +336,7 @@ mod tests {
             writes: Arc::default(),
             fail_write,
             fail_save,
+            fail_snapshot: false,
         };
         (
             ChargeLimitEnforcer {
@@ -355,15 +378,49 @@ mod tests {
         assert!(enforcer.last_error().unwrap().contains("storage full"));
     }
     #[test]
-    fn hardware_failure_does_not_claim_policy_was_disabled() {
+    fn hardware_failure_still_saves_the_policy() {
+        // B31 has no working charger command. Turning the limit off must still
+        // persist, or the user can never change the setting.
         let (enforcer, _) = fixture(true, false);
-        assert!(enforcer
+        enforcer
             .update(ChargeUpdate {
                 charge_limit_enabled: Some(false),
                 ..Default::default()
             })
+            .unwrap();
+        assert!(!enforcer.get().0);
+        assert!(enforcer.last_error().unwrap().contains("hardware failure"));
+    }
+
+    #[test]
+    fn manual_command_failure_is_reported() {
+        // An explicit stop/resume must not report success when the modem refused.
+        let (enforcer, _) = fixture(true, false);
+        assert!(enforcer
+            .update(ChargeUpdate {
+                charging_stopped: Some(true),
+                ..Default::default()
+            })
             .is_err());
-        assert!(enforcer.get().0);
+    }
+
+    #[test]
+    fn limit_saves_even_when_the_charger_is_unreadable() {
+        // snapshot() failing is the other B31 shape: no capacity node. A limit
+        // change must still stick, with the reason kept in last_error.
+        let (mut enforcer, _) = fixture(false, false);
+        enforcer.hardware = Box::new(Fake {
+            snapshot: Arc::new(Mutex::new(Snapshot { capacity: 50, stopped: false, discharging: false })),
+            writes: Arc::default(),
+            fail_write: false,
+            fail_save: false,
+            fail_snapshot: true,
+        });
+        enforcer
+            .update(ChargeUpdate { charge_limit: Some(65), ..Default::default() })
+            .unwrap();
+        assert_eq!(enforcer.get().1, 65);
+        assert!(enforcer.last_error().unwrap().contains("unavailable"));
     }
     #[test]
     fn hysteresis_and_manual_override_are_respected() {

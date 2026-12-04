@@ -280,10 +280,13 @@ export default function WifiPage() {
 
   /* ----- 全局开关 ----- */
   const [globalBusy, setGlobalBusy] = useState<string | null>(null)
-  const toggleGlobal = async (key: 'wifi_onoff' | 'wifi6_switch', v: boolean) => {
+  const toggleGlobal = async (key: 'wifi_onoff' | 'band_unified', v: boolean) => {
     setGlobalBusy(key)
     try {
-      await api.put('/api/wifi/settings', { [key]: v ? '1' : '0' })
+      // `wifi_onoff` is a UCI flag ("1"/"0"); `band_unified` is a derived
+      // setting the agent parses as a JSON boolean.
+      const payload = key === 'band_unified' ? { [key]: v } : { [key]: v ? '1' : '0' }
+      await api.put('/api/wifi/settings', payload)
       toast.success(v ? '已开启' : '已关闭')
       if (key === 'wifi_onoff' && !v) toast.info('WiFi 已关闭，请使用有线/其他方式连接管理')
       await refresh()
@@ -451,13 +454,17 @@ export default function WifiPage() {
               onChange={(v) => toggleGlobal('wifi_onoff', v)}
             />
           </Field>
-          <Field label="双频合一（WiFi 7 MLO）" inline>
-            <Toggle
-              checked={asBool(st?.wifi6_switch)}
-              loading={globalBusy === 'wifi6_switch'}
-              onChange={(v) => toggleGlobal('wifi6_switch', v)}
-            />
-          </Field>
+          {/* "双频合一" is the two bands sharing one SSID; this firmware has no
+              MLO switch, so the state is derived from the SSIDs being equal. */}
+          {st?.band_unified_supported ? (
+            <Field label="双频合一（2.4G / 5G 同一名称）" inline>
+              <Toggle
+                checked={asBool(st?.band_unified)}
+                loading={globalBusy === 'band_unified'}
+                onChange={(v) => toggleGlobal('band_unified', v)}
+              />
+            </Field>
+          ) : null}
           <span className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
             <Users size={14} />
             2.4G <Badge tone="brand">{st?.clients_2g ?? '--'}</Badge>

@@ -15,15 +15,17 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) -> Hits {
     c.glass(x, y, w, 96.0, 18.0);
     let a = c.text(FontId::Digits, &s.battery.to_string(), x + 14.0, y + 52.0, 40.0, palette::WHITE, Align::Left);
     c.text(FontId::Sans, "%", x + 18.0 + a, y + 52.0, 12.0, palette::DIM, Align::Left);
-    let state = if s.charging {
-        "正在充电"
-    } else if s.powerbank {
+    // Direct supply wins over the battery flag: the firmware keeps reporting
+    // `Charging` for a moment after the switch, and the user's intent is clear.
+    let state = if s.powerbank {
         // The USB-C port is giving power out, so a cable to a computer does not charge.
         "反向供电中 · 不会充电"
-    } else if s.charger_connected && s.charge_limit_enabled && s.battery as u32 >= s.charge_limit.saturating_sub(5) {
-        "已到上限 · 用充电器的电"
+    } else if s.direct_supply {
+        "直供电中 · 不充电"
+    } else if s.charging {
+        "正在充电"
     } else if s.charger_connected {
-        "已接电源"
+        "已接电源 · 未充电"
     } else {
         "未接电源"
     };
@@ -34,7 +36,7 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) -> Hits {
     c.level_bar(x + 14.0, y + 68.0, w - 28.0, 12.0, s.battery as f32 / 100.0, col);
 
     // Charge limit = "direct supply": stop at the limit and run from the charger.
-    hits.push((Action::ChargeLimitToggle, switch_row(c, x, 188.0, w, "直供电", "充到上限就停，直接用充电器的电，护电池", s.charge_limit_enabled)));
+    hits.push((Action::ChargeLimitToggle, switch_row(c, x, 188.0, w, "直供电", "停止给电池充电，直接用充电器的电", s.direct_supply)));
     let y = 260.0;
     c.glass(x, y, w, 78.0, 18.0);
     c.text(FontId::Sans, "充电上限", x + 14.0, y + 26.0, 13.0, palette::TEXT, Align::Left);

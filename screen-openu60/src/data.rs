@@ -241,11 +241,6 @@ pub fn spawn(status: Arc<Mutex<Status>>) {
         .expect("data thread");
 }
 
-/// Bytes for a period of the agent's /api/data-usage reply.
-fn period_bytes(v: &Value) -> f64 {
-    num(&v["rx_bytes"]).unwrap_or(0.0) + num(&v["tx_bytes"]).unwrap_or(0.0)
-}
-
 fn run(status: Arc<Mutex<Status>>) {
     let mut api = Api::with_timeout(Duration::from_secs(4));
     // The agent's time setting; until it answers (or on an agent without it), NITZ.
@@ -304,6 +299,7 @@ fn run(status: Arc<Mutex<Status>>) {
                         s.sinr = num(&sig["lte_snr"]).unwrap_or(0.0) as f32;
                     }
                     s.bars = num(&sig["signalbar"]).unwrap_or(0.0).clamp(0.0, 4.0) as u8;
+                    s.net_select = sig["net_select"].as_str().unwrap_or("").to_string();
                     s.roaming = sig["rmcc"].as_u64().map(|mcc| mcc != 460).unwrap_or(false);
                     // lteca: "pci,band,scell,earfcn,bw;..." — first entry is the primary cell.
                     let ca: Vec<(String, f32)> = sig["lteca"]
@@ -338,6 +334,40 @@ fn run(status: Arc<Mutex<Status>>) {
                 }));
             }
         }
+        if tick % 5 == 0 {
+            if let Some(m) = api.get("/api/modem/data") {
+                update.push(Box::new(move |s: &mut Status| {
+                    let cs = m["connect_status"].as_str().unwrap_or("");
+                    s.mobile_data = cs.contains("connected");
+                    s.data_roaming = num(&m["roam_enable"]).unwrap_or(0.0) > 0.0;
+                }));
+            }
+            if let Some(v) = api.get("/api/sim/slot") {
+                update.push(Box::new(move |s: &mut Status| {
+                    s.sim_slot = num(&v["current"]).unwrap_or(0.0) as u8;
+                    s.sim_dual = v["supported"].as_bool().unwrap_or(false);
+                    s.sim_slots = v["slots"]
+                        .as_array()
+                        .map(|list| {
+                            list.iter()
+                                .map(|n| crate::model::SimSlot {
+                                    id: num(&n["id"]).unwrap_or(0.0) as u8,
+                                    kind: n["kind"].as_str().unwrap_or("").to_string(),
+                                    ready: n["ready"].as_bool().unwrap_or(false),
+                                    provisioned: n["provisioned"].as_bool().unwrap_or(false),
+                                    carrier: n["carrier"].as_str().unwrap_or("").to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }));
+            }
+            if let Some(m) = api.get("/api/modem/status") {
+                update.push(Box::new(move |s: &mut Status| {
+                    s.modem_online = m["operate_mode"].as_str() == Some("ONLINE");
+                }));
+            }
+        }
         if tick % 15 == 0 {
             if let Some(b) = api.get("/api/battery") {
                 update.push(Box::new(move |s: &mut Status| {
@@ -363,8 +393,20 @@ fn run(status: Arc<Mutex<Status>>) {
             }
             if let Some(u) = api.get("/api/data-usage") {
                 update.push(Box::new(move |s: &mut Status| {
-                    s.today_bytes = period_bytes(&u["day"]);
-                    s.month_bytes = period_bytes(&u["month"]);
+                    let rx = |k: &str| num(&u[k]["rx_bytes"]).unwrap_or(0.0);
+                    let tx = |k: &str| num(&u[k]["tx_bytes"]).unwrap_or(0.0);
+                    s.day_rx = rx("day");
+                    s.day_tx = tx("day");
+                    s.month_rx = rx("month");
+                    s.month_tx = tx("month");
+                    s.total_rx = rx("total");
+                    s.total_tx = tx("total");
+                    s.today_bytes = s.day_rx + s.day_tx;
+                    s.month_bytes = s.month_rx + s.month_tx;
+                    s.total_bytes = s.total_rx + s.total_tx;
+                    s.limit_bytes = num(&u["limit_bytes"]).unwrap_or(0.0);
+                    s.limit_enabled = num(&u["limit_enabled"]).unwrap_or(0.0) > 0.0;
+                    s.reset_day = num(&u["reset_day"]).unwrap_or(1.0).clamp(1.0, 31.0) as u8;
                 }));
             }
             if let Some(cc) = api.get("/api/device/charge-control") {
@@ -377,10 +419,9 @@ fn run(status: Arc<Mutex<Status>>) {
                 update.push(Box::new(move |s: &mut Status| {
                     s.charger_connected = num(&ch["charger_connect"]).unwrap_or(0.0) > 0.0;
                     s.powerbank = num(&ch["otg_powerbank_state"]).unwrap_or(0.0) > 0.0;
+                    s.direct_supply = ch["direct_power_supply_mode"].as_str() == Some("enable");
                 }));
             }
-            let last_relay = crate::actions::last_relay().map(|(ssid, _)| ssid).unwrap_or_default();
-            update.push(Box::new(move |s: &mut Status| s.relay_last_ssid = last_relay));
             if let Some(w) = api.get("/api/wifi/status") {
                 let clients = num(&w["clients_total"]).unwrap_or(0.0) as u32;
                 let (ssid, key, enc) = (
@@ -398,31 +439,6 @@ fn run(status: Arc<Mutex<Status>>) {
                 update.push(Box::new(move |s: &mut Status| {
                     s.clients = clients;
                     s.clients_band = if c5 > 0 && c2 > 0 { "2.4G 和 5G".into() } else if c5 > 0 { "5G".into() } else { "2.4G".into() };
-                }));
-            }
-            if let Some(w) = api.get("/api/wifi/wan/status") {
-                let saved = w["mode"].as_str().unwrap_or("hotspot").to_string();
-                let connected = w["connected"].as_bool() == Some(true) && saved != "hotspot";
-                let hotspot_on = w["hotspot_2g"].as_str() == Some("on") || w["hotspot_5g"].as_str() == Some("on");
-                // Show what the router really does: on Wi-Fi with its hotspot still up it is a
-                // repeater, whatever mode was saved.
-                let mode = match (saved.as_str(), connected, hotspot_on) {
-                    ("client", true, true) => "repeater".to_string(),
-                    ("repeater", true, false) => "client".to_string(),
-                    _ => saved,
-                };
-                *WAN_DEV.lock().unwrap() = if connected { w["device"].as_str().unwrap_or("").to_string() } else { String::new() };
-                let sig = w["station"]["signal"].as_i64().unwrap_or(0) as i32;
-                let freq = w["station"]["freq"].as_u64().unwrap_or(0) as u32;
-                let sta = w["station"]["sta_ssid"].as_str().unwrap_or("").to_string();
-                let connecting = w["connecting"].as_bool() == Some(true);
-                update.push(Box::new(move |s: &mut Status| {
-                    s.uplink_mode = mode;
-                    s.wifi_uplink = connected;
-                    s.wifi_uplink_signal = sig;
-                    s.relay_freq = freq;
-                    s.relay_ssid = sta;
-                    s.relay_connecting = connecting;
                 }));
             }
             if let Some(c) = api.get("/api/sms/capacity") {
@@ -447,8 +463,10 @@ fn run(status: Arc<Mutex<Status>>) {
             }
         }
 
-        // Time zone setting: once a minute, and right after a change from this screen.
-        if tick % 60 == 0 {
+        // Time zone setting: every 15 s, and right after a change from this screen
+        // (an action sets REFRESH, which resets the tick). The clock itself runs on
+        // the local one-second ticker, so this only feeds the settings page.
+        if tick % 15 == 0 {
             if let Some(t) = api.get("/api/system/time") {
                 if let Some(off) = t["offset_minutes"].as_i64() {
                     agent_clock = true;

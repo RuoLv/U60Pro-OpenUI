@@ -2,7 +2,7 @@
 
 export function fmtBytes(bytes: number | null | undefined, digits = 1): string {
   if (bytes == null || isNaN(bytes)) return '--'
-  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024) return `${bytes.toFixed(digits)} B`
   const units = ['KB', 'MB', 'GB', 'TB']
   let v = bytes / 1024
   let i = 0

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""zusbpayload.py — re-inject a USB-debug payload into a B31 config backup.
+r"""zusbpayload.py — re-inject a USB-debug payload into a B31 config backup.
 
 Use this when `zunlock.py` refuses with "rc.local already contains the
 payload" but ADB is still missing. That happens when the stock boot sequence

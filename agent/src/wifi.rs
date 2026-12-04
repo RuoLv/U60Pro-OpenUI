@@ -209,6 +209,12 @@ pub fn wifi_status(_state: &AppState) -> (u16, Value) {
     result.insert("encryption_5g".into(), json!(cfg.get("main_5g.encryption")));
     result.insert("hidden_2g".into(), json!(cfg.get("main_2g.hidden")));
     result.insert("hidden_5g".into(), json!(cfg.get("main_5g.hidden")));
+    // "多频合一" on this firmware is the band-steering daemon (`lbd`), the same
+    // flag the stock screen reads. SSID equality is unrelated: the stock UI keeps
+    // reporting it as on while the two SSIDs differ.
+    let lbd = cfg.feature("lbd");
+    result.insert("band_unified".into(), json!(lbd == "1"));
+    result.insert("band_unified_supported".into(), json!(!lbd.is_empty()));
 
     // Runtime info from iw
     let (ch2, bw2) = iw_info("wlan0");
@@ -339,12 +345,31 @@ fn plan_wifi(parsed: &Value, cfg: &WifiConfig) -> Result<Vec<Change>, String> {
     let obj = parsed
         .as_object()
         .ok_or("expected a Wi-Fi settings object")?;
-    if obj.is_empty() || obj.len() > WIFI_FIELDS.len() + 2 {
+    if obj.is_empty() || obj.len() > WIFI_FIELDS.len() + 3 {
         return Err("empty or oversized Wi-Fi update".into());
     }
     let mut changes = Vec::new();
     for (key, value) in obj {
         let mut paths = Vec::new();
+        if key == "band_unified" {
+            // Band steering on/off. Written to the same two namespaces the
+            // firmware uses for its other global Wi-Fi flags.
+            let on = value.as_bool().ok_or("band_unified must be a boolean")?;
+            let want = if on { "1" } else { "0" };
+            for path in ["wireless.zte_mbb.lbd", "zte_mbb.wifi.lbd"] {
+                let (config, tail) = path.split_once('.').unwrap();
+                let source = if config == "wireless" { &cfg.wireless } else { &cfg.mbb };
+                let Some(before) = source.get(tail) else { continue };
+                if before != want {
+                    changes.push(Change {
+                        key: path.into(),
+                        before: before.clone(),
+                        after: want.into(),
+                    });
+                }
+            }
+            continue;
+        }
         if key == WIFI_ONOFF_KEY || key == WIFI6_SWITCH_KEY {
             for path in [
                 format!("wireless.zte_mbb.{key}"),

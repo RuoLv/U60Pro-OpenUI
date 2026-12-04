@@ -1,11 +1,10 @@
 pub mod charge;
-pub mod keyboard;
 pub mod cover;
 pub mod more;
 pub mod network;
 pub mod sms;
+pub mod traffic;
 pub mod usb;
-pub mod wifi;
 
 use crate::gfx::{palette, Align, Canvas, FontId, Rgba};
 use crate::model::Status;
@@ -17,12 +16,16 @@ pub enum Action {
     Timeout(u32),
     StockUi,
     PowerMenu,
-    /// Switch to "hotspot", "repeater" or "client".
-    SetMode(String),
-    RelayScan,
-    RelayJoin(String, bool),
-    /// Ask for the passphrase on the on-screen keyboard.
-    RelayAskPassword(String),
+    /// Turn mobile data on or off.
+    MobileData(bool),
+    /// Allow or forbid data roaming.
+    DataRoaming(bool),
+    /// Pick a net_select value, e.g. "WL_AND_5G".
+    NetSelect(String),
+    /// Move the monthly billing-cycle reset day by this many days.
+    ResetDay(i32),
+    /// Switch the active SIM slot (1 = pull-out tray, 2 = built-in).
+    SimSlot(u8),
     ChargeLimitToggle,
     ChargeLimit(i32),
     PowerbankToggle,
@@ -62,6 +65,10 @@ pub enum Sub {
     Advanced,
     Time,
     Usb,
+    /// Mobile data and network mode.
+    Mobile,
+    /// SIM slot selection.
+    Sim,
     /// A conversation on the SMS page.
     Sms(u64),
 }
@@ -112,7 +119,7 @@ pub fn chevron(c: &mut Canvas, x: f32, y: f32) {
 }
 
 /// Page titles in swipe order (the cover comes before them).
-pub const TITLES: [&str; 5] = ["网络", "短信", "上网方式", "充电", "设置"];
+pub const TITLES: [&str; 5] = ["网络", "流量", "短信", "充电", "设置"];
 
 pub fn header(c: &mut Canvas, title: &str) {
     c.text(FontId::Sans, title, 18.0, 66.0, 22.0, palette::WHITE, Align::Left);
@@ -139,15 +146,10 @@ pub fn status_bar(c: &mut Canvas, s: &Status, clock: bool) {
         c.text(FontId::Digits, &format!("{:02}:{:02}", s.hour, s.minute), 18.0, y + 2.0, 19.0, palette::TEXT, Align::Left);
     } else {
         signal_bars(c, 18.0, y - 11.0, s.bars);
-        let w = c.text(FontId::Sans, &format!("{} {}", s.carrier, s.net_type), 42.0, y, 13.0, palette::TEXT, Align::Left);
-        if s.wifi_uplink {
-            let label = if s.uplink_mode == "client" { "Wi-Fi" } else { "中继" };
-            wifi_bars(c, 52.0 + w, y - 1.0, s.wifi_uplink_signal);
-            c.text(FontId::Sans, label, 62.0 + w, y, 11.0, palette::MINT, Align::Left);
-        }
+        c.text(FontId::Sans, &format!("{} {}", s.carrier, s.net_type), 42.0, y, 13.0, palette::TEXT, Align::Left);
     }
     let mut x = 302.0;
-    battery_icon(c, x - 24.0, y - 10.0, s.battery, s.charging);
+    battery_icon(c, x - 30.0, y - 10.0, s.battery, power_state(s));
     x -= 30.0;
     if clock && s.battery_pct {
         x -= c.text(FontId::Digits, &format!("{}%", s.battery), x, y + 1.0, 13.0, palette::TEXT, Align::Right) + 8.0;
@@ -156,23 +158,13 @@ pub fn status_bar(c: &mut Canvas, s: &Status, clock: bool) {
         signal_bars(c, x - 16.0, y - 11.0, s.bars);
         x -= 20.0;
         x -= c.text(FontId::Digits, &s.net_type, x, y + 1.0, 14.0, palette::TEXT, Align::Right) + 4.0;
-        if s.roaming && !s.wifi_uplink {
-            x -= c.text(FontId::Sans, "R", x, y, 10.0, palette::AMBER, Align::Right) + 6.0;
+        if s.roaming {
+            let r = c.text(FontId::Sans, "R", x, y, 10.0, palette::AMBER, Align::Right);
+            let _ = r;
         }
-        uplink_icon(c, x, y, s);
     } else {
         c.text(FontId::Digits, &format!("{}%", s.battery), x, y + 1.0, 14.0, palette::TEXT, Align::Right);
     }
-}
-
-/// Wi-Fi fan plus "中继" / "Wi-Fi" right-aligned at `x` when the internet comes from Wi-Fi.
-fn uplink_icon(c: &mut Canvas, x: f32, y: f32, s: &Status) {
-    if !s.wifi_uplink {
-        return;
-    }
-    let label = if s.uplink_mode == "client" { "Wi-Fi" } else { "中继" };
-    let w = c.text(FontId::Sans, label, x, y, 10.0, palette::MINT, Align::Right);
-    wifi_bars(c, x - w - 9.0, y - 1.0, s.wifi_uplink_signal);
 }
 
 pub fn signal_bars(c: &mut Canvas, x: f32, y: f32, bars: u8) {
@@ -203,13 +195,92 @@ pub fn wifi_bars(c: &mut Canvas, x: f32, y: f32, dbm: i32) {
     c.circle(x, y, 1.5, palette::TEXT);
 }
 
-pub fn battery_icon(c: &mut Canvas, x: f32, y: f32, pct: u8, charging: bool) {
-    c.stroke_path(&crate::gfx::rounded_rect(x + 0.5, y + 0.5, 21.0, 11.0, 3.0), Rgba(255, 255, 255, 150), 1.0);
-    c.rrect(x + 22.5, y + 3.5, 2.0, 4.0, 1.0, Rgba(255, 255, 255, 150));
-    let fill = if pct <= 15 { palette::RED } else if charging { palette::GREEN } else { palette::TEXT };
+/// What the power path is doing, as the firmware reports it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PowerState {
+    /// No charger attached.
+    Discharging,
+    /// A charger is attached and the battery is taking current.
+    Charging,
+    /// Direct supply: the charger runs the device and the battery is held.
+    DirectSupply,
+    /// The USB-C port is feeding another device.
+    Powerbank,
+}
+
+/// Battery glyph. The mark for the power path is drawn *inside* the cell and
+/// follows its long (horizontal) axis:
+///   charging      — a horizontal lightning bolt
+///   direct supply — a horizontal plug (body on the right, prongs pointing left)
+///   powerbank     — a rightward arrow (power leaves through USB-C)
+///   discharging   — nothing, just the white fill
+/// All shapes are drawn, never typed: the bundled font has no suitable symbols.
+pub fn battery_icon(c: &mut Canvas, x: f32, y: f32, pct: u8, power: PowerState) {
+    let body = Rgba(255, 255, 255, 150);
+    c.stroke_path(&crate::gfx::rounded_rect(x + 0.5, y + 0.5, 21.0, 11.0, 3.0), body, 1.0);
+    c.rrect(x + 22.5, y + 3.5, 2.0, 4.0, 1.0, body);
+
+    let fill = if pct <= 15 {
+        palette::RED
+    } else if power == PowerState::Discharging {
+        palette::TEXT
+    } else {
+        // Dimmed so the mark stays readable on top of it.
+        Rgba(255, 255, 255, 70)
+    };
     let w = 17.0 * pct.min(100) as f32 / 100.0;
     if w > 0.5 {
         c.rrect(x + 2.5, y + 2.5, w, 7.0, 1.5, fill);
+    }
+
+    let (cx, cy) = (x + 11.0, y + 6.0);
+    match power {
+        PowerState::Charging => {
+            // Bolt lying on its side: 12 px wide, 8 px tall, reading left to right.
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(cx - 5.5, cy + 0.6);
+            pb.line_to(cx - 1.6, cy - 3.6);
+            pb.line_to(cx - 1.2, cy - 0.6);
+            pb.line_to(cx + 5.5, cy - 0.6);
+            pb.line_to(cx + 1.6, cy + 3.6);
+            pb.line_to(cx + 1.2, cy + 0.6);
+            pb.close();
+            if let Some(p) = pb.finish() {
+                c.fill_path(&p, palette::GREEN);
+            }
+        }
+        PowerState::DirectSupply => {
+            // Plug on its side: body on the right, two prongs pointing left.
+            c.rrect(cx - 5.0, cy - 2.6, 2.6, 1.4, 0.5, palette::SKY);
+            c.rrect(cx - 5.0, cy + 1.2, 2.6, 1.4, 0.5, palette::SKY);
+            c.rrect(cx - 2.0, cy - 3.2, 5.4, 6.4, 1.4, palette::SKY);
+        }
+        PowerState::Powerbank => {
+            // Rightward arrow: power leaves the device.
+            let mut pb = tiny_skia::PathBuilder::new();
+            pb.move_to(cx - 5.0, cy);
+            pb.line_to(cx + 5.0, cy);
+            pb.move_to(cx + 1.6, cy - 3.4);
+            pb.line_to(cx + 5.0, cy);
+            pb.line_to(cx + 1.6, cy + 3.4);
+            if let Some(p) = pb.finish() {
+                c.stroke_path(&p, palette::AMBER, 1.6);
+            }
+        }
+        PowerState::Discharging => {}
+    }
+}
+
+/// The power state the battery glyph should show, from the status snapshot.
+pub fn power_state(s: &Status) -> PowerState {
+    if s.powerbank {
+        PowerState::Powerbank
+    } else if s.direct_supply {
+        PowerState::DirectSupply
+    } else if s.charging {
+        PowerState::Charging
+    } else {
+        PowerState::Discharging
     }
 }
 

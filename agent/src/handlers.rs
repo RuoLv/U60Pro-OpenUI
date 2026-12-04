@@ -228,6 +228,14 @@ fn read_data_usage_live(cache: &DashboardCache) -> Result<Value, String> {
         Some(r#"{"source_module":"web","cid":1,"type":4}"#),
     )
     .unwrap_or_else(|_| json!({}));
+    // The firmware's own monthly allowance, set in the stock web UI. Its
+    // `value` is a byte count as a string; `ratio` is the warning percentage.
+    let limit = ubus::call(
+        "zwrt_data",
+        "get_wwandst_monthlimit",
+        Some(r#"{"source_module":"web","cid":1,"type":4}"#),
+    )
+    .unwrap_or_else(|_| json!({}));
 
     let section = "zwrt_data_commit.wwancid1dst";
 
@@ -280,6 +288,10 @@ fn read_data_usage_live(cache: &DashboardCache) -> Result<Value, String> {
         "reset_enabled": reset_enabled,
         "clear_date_record": clear_date_record,
         "next_clear_date": next_clear_date,
+        "limit_enabled": number_value(limit.get("enable")).unwrap_or(Value::from(0)),
+        "limit_bytes": number_value(limit.get("value")).unwrap_or(Value::Null),
+        "limit_ratio": number_value(limit.get("ratio")).unwrap_or(Value::Null),
+        "limit_overflow": number_value(limit.get("overflow")).unwrap_or(Value::Null),
     }))
 }
 

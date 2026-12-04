@@ -2,6 +2,7 @@
 //! present. Legacy SETCRTC must never be used on this hardware (it reboots the unit).
 
 use std::fs::OpenOptions;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::os::unix::io::{AsFd, BorrowedFd};
 
 use drm::buffer::{Buffer as _, DrmFourcc};
@@ -87,7 +88,13 @@ impl Display {
         Ok(Self { card, con: con.handle(), crtc, plane, bufs, props, blob, frame: 0, modeset_done: false, rotate: true })
     }
 
-    pub fn present(&mut self, canvas: &Canvas) -> Result<(), String> {
+    /// Set by the SIGUSR1 handler: write the next frame to `SHOT_PATH` as PNG.
+pub static SHOT: AtomicBool = AtomicBool::new(false);
+/// Where the screenshot lands. On /data so it survives a reboot and is easy to pull.
+pub const SHOT_PATH: &str = "/data/openu60/screen/shot.png";
+
+pub fn present(&mut self, canvas: &Canvas) -> Result<(), String> {
+        self.save_shot(canvas);
         let idx = self.frame % 2;
         {
             let (db, _) = &mut self.bufs[idx];
@@ -117,6 +124,32 @@ impl Display {
         self.modeset_done = true;
         self.frame += 1;
         Ok(())
+    }
+
+    /// Writes the canvas as it is shown (rotation applied), once per SIGUSR1.
+    fn save_shot(&mut self, canvas: &Canvas) {
+        if !SHOT.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        // The panel is rotated in the buffer; flip here so the PNG matches what
+        // the screen shows, not the pre-rotation pixmap.
+        let mut pixmap = match tiny_skia::Pixmap::new(W, H) {
+            Some(p) => p,
+            None => return,
+        };
+        for y in 0..H as usize {
+            for x in 0..W as usize {
+                let (sx, sy) = (W as usize - 1 - x, H as usize - 1 - y);
+                let i = (sy * W as usize + sx) * 4;
+                let d = canvas.pm.data();
+                let o = (y * W as usize + x) * 4;
+                pixmap.data_mut()[o..o + 4].copy_from_slice(&d[i..i + 4]);
+            }
+        }
+        match pixmap.save_png(SHOT_PATH) {
+            Ok(()) => eprintln!("[screen] screenshot written to {SHOT_PATH}"),
+            Err(e) => eprintln!("[screen] screenshot failed: {e}"),
+        }
     }
 }
 

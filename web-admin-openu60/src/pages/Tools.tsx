@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Terminal,
   Gauge,
   ArrowDownUp,
   CalendarClock,
@@ -15,7 +14,7 @@ import {
   Eraser,
   AlertTriangle,
 } from 'lucide-react'
-import { api, getToken } from '../lib/api'
+import { api, API_BASE, getToken } from '../lib/api'
 import { useAsync, usePolledData } from '../lib/hooks'
 import { fmtBytes, fmtTime, num, num0 } from '../lib/format'
 import {
@@ -72,159 +71,6 @@ function ResultBox({
       </div>
       <div className="tabular mt-0.5 text-[10px] text-slate-400">{sub ?? ' '}</div>
     </div>
-  )
-}
-
-/* ================= 1. AT 终端 ================= */
-
-interface AtEntry {
-  id: number
-  command: string
-  response: string
-  isError: boolean
-  elapsedMs: number | null
-  port: string
-  time: number // unix 秒
-}
-
-const QUICK_AT = ['AT', 'ATI', 'AT+CSQ', 'AT+COPS?', 'AT+CPIN?', 'AT+CGSN', 'AT+CGDCONT?']
-
-function AtTerminal() {
-  const port = useAsync<{ port: string | null; available: boolean }>(() => api.get('/api/at/port'))
-  const [cmd, setCmd] = useState('')
-  const [timeoutSec, setTimeoutSec] = useState(5)
-  const [sending, setSending] = useState(false)
-  const [history, setHistory] = useState<AtEntry[]>([])
-  const idRef = useRef(0)
-
-  const pushEntry = (e: Omit<AtEntry, 'id'>) =>
-    setHistory((h) => [{ ...e, id: ++idRef.current }, ...h].slice(0, 50))
-
-  const send = async (raw?: string) => {
-    const command = (raw ?? cmd).trim()
-    if (!command || sending) return
-    setSending(true)
-    try {
-      const r = await api.post('/api/at/send', { command, timeout: timeoutSec })
-      pushEntry({
-        command: r.command ?? command,
-        response: r.response || '(无响应)',
-        isError: false,
-        elapsedMs: num(r.elapsed_ms),
-        port: r.port ?? '',
-        time: Math.floor(Date.now() / 1000),
-      })
-      setCmd('')
-    } catch (e: any) {
-      toast.error(e.message)
-      pushEntry({
-        command,
-        response: e.message,
-        isError: true,
-        elapsedMs: null,
-        port: '',
-        time: Math.floor(Date.now() / 1000),
-      })
-    } finally {
-      setSending(false)
-    }
-  }
-
-  return (
-    <Card
-      title="AT 终端"
-      icon={<Terminal size={15} />}
-      extra={
-        <div className="flex items-center gap-2">
-          {port.data ? (
-            <Badge tone={port.data.available ? 'green' : 'red'}>
-              <span className="font-mono">{port.data.available ? port.data.port : '端口不可用'}</span>
-            </Badge>
-          ) : (
-            <Badge>检测中…</Badge>
-          )}
-          {history.length > 0 && (
-            <Button size="sm" variant="ghost" icon={<Eraser size={13} />} onClick={() => setHistory([])}>
-              清空
-            </Button>
-          )}
-        </div>
-      }
-    >
-      {/* 快捷命令 */}
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        {QUICK_AT.map((c) => (
-          <button
-            key={c}
-            onClick={() => send(c)}
-            disabled={sending}
-            className="rounded-full bg-slate-100 px-2.5 py-1 font-mono text-xs text-slate-600 transition-colors hover:bg-slate-200 disabled:opacity-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10"
-          >
-            {c}
-          </button>
-        ))}
-      </div>
-
-      {/* 输入行 */}
-      <div className="mb-3 flex gap-2">
-        <Input
-          value={cmd}
-          onChange={(e) => setCmd(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && send()}
-          placeholder="输入 AT 命令，如 ATI"
-          className="flex-1 font-mono"
-        />
-        <Select
-          value={timeoutSec}
-          onChange={(e) => setTimeoutSec(Number(e.target.value))}
-          className="w-24 shrink-0"
-          title="超时（秒）"
-        >
-          {[1, 3, 5, 10, 15, 30].map((s) => (
-            <option key={s} value={s}>
-              {s} 秒
-            </option>
-          ))}
-        </Select>
-        <Button icon={<Send size={13} />} loading={sending} disabled={!cmd.trim()} onClick={() => send()}>
-          发送
-        </Button>
-      </div>
-
-      {/* 历史记录（新消息在上） */}
-      {history.length === 0 ? (
-        <EmptyState text="尚未发送命令" icon={<Terminal size={20} />} />
-      ) : (
-        <div className="max-h-96 space-y-2 overflow-y-auto">
-          {history.map((e) => (
-            <div key={e.id} className="rounded-xl bg-slate-50 p-3 dark:bg-white/5">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`font-mono text-sm font-semibold ${
-                    e.isError ? 'text-red-500' : 'text-slate-800 dark:text-slate-100'
-                  }`}
-                >
-                  &gt; {e.command}
-                </span>
-                <span className="tabular shrink-0 text-[10px] text-slate-400">{fmtTime(e.time)}</span>
-              </div>
-              <pre
-                className={`mt-1 whitespace-pre-wrap break-all font-mono text-xs ${
-                  e.isError ? 'text-red-400' : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {e.response}
-              </pre>
-              {(e.port || e.elapsedMs != null) && (
-                <div className="tabular mt-1 text-[10px] text-slate-400">
-                  {[e.port, e.elapsedMs != null ? `${e.elapsedMs}ms` : ''].filter(Boolean).join(' · ')}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </Card>
   )
 }
 
@@ -410,7 +256,7 @@ function LanTestPanel() {
       const rtts: number[] = []
       for (let i = 0; i < 8; i++) {
         const t0 = performance.now()
-        const r = await fetch('/api/lan/ping', { headers: authHeaders(), signal: ac.signal })
+        const r = await fetch(`${API_BASE}/api/lan/ping`, { headers: authHeaders(), signal: ac.signal })
         if (!r.ok) throw new Error(`ping 失败 (${r.status})`)
         await r.arrayBuffer()
         rtts.push(performance.now() - t0)
@@ -422,7 +268,7 @@ function LanTestPanel() {
       // --- 下行：流式读取计时 ---
       setPhase('download')
       setLive(0)
-      const resp = await fetch(`/api/lan/download?size=${LAN_DL_SIZE}`, {
+      const resp = await fetch(`${API_BASE}/api/lan/download?size=${LAN_DL_SIZE}`, {
         headers: authHeaders(),
         signal: ac.signal,
       })
@@ -454,7 +300,7 @@ function LanTestPanel() {
         crypto.getRandomValues(buf.subarray(off, Math.min(off + 65536, LAN_UL_SIZE)))
       }
       const ulStart = performance.now()
-      const ures = await fetch('/api/lan/upload', {
+      const ures = await fetch(`${API_BASE}/api/lan/upload`, {
         method: 'POST',
         headers: { ...authHeaders(), 'Content-Type': 'application/octet-stream' },
         body: buf,
@@ -1197,22 +1043,20 @@ function ProcessPanel() {
 /* ================= 页面 ================= */
 
 export default function ToolsPage() {
-  const [tab, setTab] = useState('at')
+  const [tab, setTab] = useState('speedtest')
   return (
     <div className="space-y-4">
-      <PageHeader title="工具箱" desc="AT 终端 / 测速 / 定时任务 / 进程管理" />
+      <PageHeader title="工具箱" desc="测速 / 定时任务 / 进程管理" />
       <Tabs
         active={tab}
         onChange={setTab}
         tabs={[
-          { key: 'at', label: 'AT 终端', icon: <Terminal size={14} /> },
           { key: 'speedtest', label: '网速测试', icon: <Gauge size={14} /> },
           { key: 'lan', label: 'LAN 测速', icon: <ArrowDownUp size={14} /> },
           { key: 'scheduler', label: '定时任务', icon: <CalendarClock size={14} /> },
           { key: 'process', label: '进程管理', icon: <ListOrdered size={14} /> },
         ]}
       />
-      {tab === 'at' && <AtTerminal />}
       {tab === 'speedtest' && <SpeedTestPanel />}
       {tab === 'lan' && <LanTestPanel />}
       {tab === 'scheduler' && <SchedulerPanel />}

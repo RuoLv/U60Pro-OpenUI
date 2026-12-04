@@ -15,6 +15,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .file_name()
         .ok_or_else(|| io::Error::other("state path has no filename"))?
         .to_string_lossy();
+    // B31 has no /data/local/tmp until something creates it; every persisted
+    // setting (charge limit, scheduler, uplink, WireGuard) would otherwise fail
+    // with ENOENT on the first write after a flash.
+    if !parent.exists() {
+        fs::create_dir_all(parent)?;
+    }
     let temp = parent.join(format!(
         ".{name}.{}-{}.tmp",
         std::process::id(),

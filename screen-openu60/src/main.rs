@@ -17,9 +17,6 @@ use openu60_screen::gfx::{palette, Align, Canvas, FontId, Fonts, Rgba};
 use openu60_screen::model::Status;
 use openu60_screen::pages::{Action, Hits, Sub};
 use openu60_screen::settings::{self, Settings, HOME};
-use serde_json::json;
-
-use openu60_screen::pages::keyboard::{self, Key};
 use openu60_screen::{actions, data, display, input, pages, wallpaper};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
@@ -27,12 +24,12 @@ const STOCK_INIT: &str = "/etc/init.d/zte_topsw_devui";
 const WATCH_LOCK: &str = "/tmp/openu60-screen-watch.lock";
 /// Created by zte-agent when the phone app asks to open the screen.
 const OPEN_REQUEST: &str = "/tmp/openu60-screen-open";
-/// Three short presses of the power key, each within this gap of the previous one, switch
-/// between the stock UI and ours. A single press sleeps/wakes our screen once it is clear no
-/// second press follows; a hold of `MENU_MS` opens the power menu.
+/// A one-second hold of the power key switches between the stock UI and ours: `watch`
+/// opens our screen, `run` opens the power menu (which carries "back to stock"). A short
+/// press sleeps/wakes our screen.
 const PRESS_GAP_MS: u128 = 600;
 const SHORT_PRESS_MS: u64 = 800;
-const MENU_MS: u64 = 2000;
+const MENU_MS: u64 = 1000;
 
 /// Counts quick power-key presses.
 struct Presses {
@@ -129,7 +126,7 @@ fn watch() {
     let (tx, rx) = mpsc::channel();
     {
         let tx = tx.clone();
-        std::thread::spawn(move || input::power(tx));
+        std::thread::spawn(move || input::power_with_hold(tx));
     }
     // The phone app's "open on the router screen" request arrives as a file.
     std::thread::spawn(move || loop {
@@ -139,17 +136,16 @@ fn watch() {
         }
         std::thread::sleep(Duration::from_millis(700));
     });
-    log("watching the power key (press three times to open)");
+    log("watching the power key (hold one second to open)");
     let exe = std::env::current_exe().unwrap_or_else(|_| format!("{HOME}/openu60-screen").into());
     let mut failures: Vec<Instant> = Vec::new();
-    let mut presses = Presses { times: Vec::new() };
     loop {
         let Ok(input::Event::Power(ms)) = rx.recv() else { continue };
         if std::path::Path::new(&format!("{HOME}/disabled")).exists() {
             continue;
         }
-        // u64::MAX marks a request from the app; otherwise wait for the third quick press.
-        let open = ms == u64::MAX || (ms < SHORT_PRESS_MS && presses.push());
+        // u64::MAX marks a request from the app; otherwise a one-second hold opens it.
+        let open = ms == u64::MAX || ms >= MENU_MS;
         if !open || uptime_secs() < 60.0 || stock_pid().is_none() {
             continue;
         }
@@ -218,8 +214,6 @@ struct App<'f> {
     anim: Option<Anim>,
     last_usb_prompt: Option<Instant>,
     last_unread: u32,
-    /// Open on-screen keyboard: the SSID being joined and what was typed.
-    keyboard: Option<Keyboard>,
     /// SMS page: list page, and messages skipped from the newest in a conversation.
     sms_page: usize,
     sms_skip: usize,
@@ -228,46 +222,6 @@ struct App<'f> {
 }
 
 const PAGES: usize = pages::TITLES.len();
-
-/// State of the on-screen password keyboard.
-struct Keyboard {
-    /// Network the passphrase is for.
-    ssid: String,
-    text: String,
-    shift: bool,
-}
-
-impl Keyboard {
-    /// Applies one key; returns true when the keyboard should close.
-    fn key(&mut self, k: Key, status: &Arc<Mutex<Status>>) -> bool {
-        match k {
-            Key::Char(ch) => {
-                let ch = if self.shift { ch.to_ascii_uppercase() } else { ch };
-                if self.text.chars().count() < 63 {
-                    self.text.push(ch);
-                }
-            }
-            Key::Shift => self.shift = !self.shift,
-            Key::Delete => { self.text.pop(); }
-            Key::Space => { if self.text.chars().count() < 63 { self.text.push(' '); } }
-            Key::Cancel => return true,
-            Key::Ok => {
-                let (ssid, psk) = (self.ssid.clone(), self.text.clone());
-                status.lock().unwrap().relay_connecting = true;
-                let mut api = data::Api::new();
-                let r = api.send("PUT", "/api/wifi/wan/mode", json!({"mode": "repeater", "ssid": ssid, "psk": psk}));
-                status.lock().unwrap().relay_connecting = false;
-                let mut st = status.lock().unwrap();
-                st.toast = Some(match r {
-                    Some(_) => (format!("已连上「{ssid}」"), Instant::now()),
-                    None => ("连接失败，请检查密码".to_string(), Instant::now()),
-                });
-                return true;
-            }
-        }
-        false
-    }
-}
 
 fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
@@ -289,8 +243,8 @@ impl<'f> App<'f> {
             View::Cover => { pages::cover::draw(&mut c, s); Hits::new() }
             View::Pages => match page {
                 0 => { pages::network::draw(&mut c, s, page, PAGES); Hits::new() }
-                1 => pages::sms::draw(&mut c, s, sub, if sub.is_some() { self.sms_skip } else { self.sms_page }, page, PAGES),
-                2 => pages::wifi::draw(&mut c, s, page, PAGES),
+                1 => pages::traffic::draw(&mut c, s, page, PAGES),
+                2 => pages::sms::draw(&mut c, s, sub, if sub.is_some() { self.sms_skip } else { self.sms_page }, page, PAGES),
                 3 => pages::charge::draw(&mut c, s, page, PAGES),
                 _ => pages::more::draw(&mut c, s, &self.settings, sub, page, PAGES),
             },
@@ -355,9 +309,7 @@ impl<'f> App<'f> {
         if self.menu == Menu::Power {
             self.draw_power_menu(&mut c);
         }
-        if let Some(kb) = &self.keyboard {
-            keyboard::draw(&mut c, &format!("「{}」的密码", kb.ssid), &kb.text, kb.shift);
-        } else if !s.live {
+        if !s.live {
             c.text(FontId::Sans, "正在连接…", 160.0, 476.0, 10.0, palette::FAINT, Align::Center);
         }
         c
@@ -365,10 +317,15 @@ impl<'f> App<'f> {
 
     fn draw_power_menu(&mut self, c: &mut Canvas) {
         c.rect(0.0, 0.0, 320.0, 480.0, Rgba(0, 0, 0, 150));
-        let (x, y, w) = (40.0, 150.0, 240.0);
-        c.rrect(x, y, w, 190.0, 22.0, Rgba(24, 30, 44, 245));
+        let (x, y, w) = (40.0, 130.0, 240.0);
+        c.rrect(x, y, w, 246.0, 22.0, Rgba(24, 30, 44, 245));
         self.menu_hits.clear();
-        let items: [(u8, &str, Rgba); 3] = [(3, "关机", palette::RED), (2, "重启", palette::AMBER), (0, "取消", palette::DIM)];
+        let items: [(u8, &str, Rgba); 4] = [
+            (1, "切回原厂界面", palette::SKY),
+            (3, "关机", palette::RED),
+            (2, "重启", palette::AMBER),
+            (0, "取消", palette::DIM),
+        ];
         for (i, (id, label, col)) in items.iter().enumerate() {
             let by = y + 14.0 + i as f32 * 56.0;
             c.rrect(x + 14.0, by, w - 28.0, 46.0, 14.0, Rgba(255, 255, 255, 26));
@@ -432,20 +389,11 @@ impl<'f> App<'f> {
 
     fn tap(&mut self, x: f32, y: f32) {
         let inside = |r: &[f32; 4]| x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
-        if let Some(mut kb) = self.keyboard.take() {
-            let close = match keyboard::Layout::new().hit(x, y) {
-                Some(k) => kb.key(k, &self.status),
-                None => false,
-            };
-            if !close {
-                self.keyboard = Some(kb);
-            }
-            return;
-        }
         if self.menu == Menu::Power {
             let id = self.menu_hits.iter().find(|(_, r)| inside(r)).map(|(i, _)| *i);
             self.menu = Menu::None;
             match id {
+                Some(1) => self.exit = Some("stock"),
                 Some(2) => self.exit = Some("reboot"),
                 Some(3) => self.exit = Some("poweroff"),
                 _ => {}
@@ -486,9 +434,6 @@ impl<'f> App<'f> {
             Action::ToggleBatteryPct => { self.settings.battery_pct = !self.settings.battery_pct; self.save_settings(); }
             Action::ToggleSpeedUnit => { self.settings.speed_bytes = !self.settings.speed_bytes; self.save_settings(); }
             Action::Open(sub) => { self.sub = Some(sub); self.slide(prev, (-1.0, 0.0), 0.0); }
-            Action::RelayAskPassword(ssid) => {
-                self.keyboard = Some(Keyboard { ssid, text: String::new(), shift: false });
-            }
             Action::Back => { self.sub = None; self.slide(prev, (1.0, 0.0), 0.0); }
             Action::SmsOpen(key) => {
                 self.sub = Some(Sub::Sms(key));
@@ -520,10 +465,8 @@ impl<'f> App<'f> {
         use input::Event::*;
         if let Power(ms) = ev {
             if ms < SHORT_PRESS_MS {
-                if self.presses.push() {
-                    self.exit = Some("stock");
-                }
-                // The single press is acted on later, once no second press followed.
+                // A single press is handled once no second press follows.
+                self.presses.push();
             } else if ms >= MENU_MS {
                 if !self.awake { self.wake(); }
                 self.menu = Menu::Power;
@@ -688,7 +631,7 @@ fn run() -> i32 {
         awake: true, last_input: Instant::now(), hits: Hits::new(), overlay_hits: Hits::new(),
         menu_hits: Vec::new(), touch_start: None, drag: (0.0, 0.0), anim: None, last_usb_prompt: None,
         last_unread: u32::MAX, sms_page: 0, sms_skip: 0,
-        presses: Presses { times: Vec::new() }, exit: None, keyboard: None,
+        presses: Presses { times: Vec::new() }, exit: None,
     };
     let first = app.frame();
     log(format!("first frame ready at {} ms", t0.elapsed().as_millis()));
@@ -720,7 +663,7 @@ fn run() -> i32 {
 
     let (tx, rx) = mpsc::channel();
     { let tx = tx.clone(); std::thread::spawn(move || input::touch(tx, true)); }
-    std::thread::spawn(move || input::power(tx));
+    std::thread::spawn(move || input::power_with_hold(tx));
 
     let mut last_draw = Instant::now();
     let mut last_reload = Instant::now();

@@ -15,18 +15,45 @@ pub fn draw(c: &mut Canvas, s: &Status) {
     c.text(FontId::Digits, &format!("{:.0}", s.memory_pct), 58.0, cy + 7.0, 19.0, palette::WHITE, Align::Center);
     c.text(FontId::Sans, "内存", 58.0, cy + r + 22.0, 12.0, palette::DIM, Align::Center);
 
-    let sig = (s.bars as f32 / 4.0).max(0.08);
-    c.ring(160.0, cy, r, 4.0, sig, palette::MINT, Rgba::rgb(40, 170, 220));
-    c.text(FontId::Digits, &s.net_type, 160.0, cy + 7.0, 19.0, palette::WHITE, Align::Center);
+    // Signal as a continuous percentage, not the firmware's five-bar step.
+    let pct = crate::model::signal_percent(s.rsrp, s.sinr);
+    let (from, to) = if pct >= 70.0 {
+        (palette::MINT, Rgba::rgb(40, 170, 220))
+    } else if pct >= 40.0 {
+        (palette::AMBER, Rgba::rgb(255, 210, 120))
+    } else {
+        (palette::RED, Rgba::rgb(255, 150, 140))
+    };
+    c.ring(160.0, cy, r, 4.0, (pct / 100.0).max(0.03), from, to);
+    let label = format!("{:.0}%", pct);
+    c.text(FontId::Digits, &label, 160.0, cy + 7.0, 19.0, palette::WHITE, Align::Center);
     c.text(FontId::Sans, &format!("{} {}", short_carrier(&s.carrier), s.band), 160.0, cy + r + 22.0, 12.0, palette::DIM, Align::Center);
 
-    // No data plan in this build: show the month against a 100 GB reference.
-    let month_frac = (s.month_bytes / 100e9).min(1.0) as f32;
-    c.ring(262.0, cy, r, 4.0, month_frac, palette::SKY, palette::BLUE);
+    // This billing cycle against the plan's own allowance, the same limit the
+    // firmware sets for the month. Without one, show the cycle total and no fill.
+    let (frac, ring_from, ring_to) = if s.limit_enabled && s.limit_bytes > 1.0 {
+        let f = (s.month_bytes / s.limit_bytes).min(1.0) as f32;
+        let (a, b) = if f >= 0.9 {
+            (palette::RED, Rgba::rgb(255, 140, 120))
+        } else if f >= 0.75 {
+            (palette::AMBER, Rgba::rgb(255, 220, 130))
+        } else {
+            (palette::SKY, palette::BLUE)
+        };
+        (f, a, b)
+    } else {
+        (0.0, palette::SKY, palette::BLUE)
+    };
+    c.ring(262.0, cy, r, 4.0, frac.max(0.02), ring_from, ring_to);
     let (mv, mu) = bytes(s.month_bytes);
     c.text(FontId::Digits, &mv, 262.0, cy + 4.0, 16.0, palette::WHITE, Align::Center);
     c.text(FontId::Sans, mu, 262.0, cy + 15.0, 9.0, palette::DIM, Align::Center);
-    c.text(FontId::Sans, "本月流量", 262.0, cy + r + 22.0, 12.0, palette::DIM, Align::Center);
+    let label = if s.limit_enabled && s.limit_bytes > 1.0 {
+        format!("本周期 {:.0}%", frac * 100.0)
+    } else {
+        "本周期".to_string()
+    };
+    c.text(FontId::Sans, &label, 262.0, cy + r + 22.0, 12.0, palette::DIM, Align::Center);
 
     // Speed card.
     let (x, y, w, h) = (14.0, 276.0, 292.0, 104.0);

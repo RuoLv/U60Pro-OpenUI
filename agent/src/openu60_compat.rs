@@ -5,8 +5,7 @@
 //! Only paths listed here are intercepted; everything else falls through to the
 //! stock OpenUI routes.
 
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 use tiny_http::Method;
@@ -100,94 +99,6 @@ fn ids_from(value: &Value) -> Result<Vec<u64>, String> {
         }
     }
     Err("missing ids".into())
-}
-
-// ---- Wi-Fi uplink ---------------------------------------------------------
-
-fn uplink_data() -> Option<Value> {
-    match crate::wifi_uplink::get() {
-        (200, v) => v.get("data").cloned(),
-        _ => None,
-    }
-}
-
-fn uplink_status() -> Value {
-    let Some(d) = uplink_data() else {
-        return json!({"mode": "hotspot", "connected": false, "connecting": false,
-            "hotspot_2g": "on", "hotspot_5g": "on", "device": "",
-            "station": {"signal": 0, "freq": 0, "sta_ssid": ""}});
-    };
-    let enabled = d["enabled"].as_bool().unwrap_or(false);
-    let state = d["state"].as_str().unwrap_or("off");
-    let connected = d["online"].as_bool().unwrap_or(false) || state == "online";
-    let connecting = matches!(state, "connecting" | "obtaining_ip" | "checking" | "logging_in");
-    json!({
-        "mode": if enabled { "repeater" } else { "hotspot" },
-        "connected": connected,
-        "connecting": connecting,
-        "hotspot_2g": "on",
-        "hotspot_5g": "on",
-        "device": "",
-        "station": {
-            "signal": d["signal"],
-            "freq": d["frequency"],
-            "sta_ssid": d["ssid"],
-        },
-        "state": state,
-        "revision": d["revision"],
-    })
-}
-
-fn scan_networks() -> Result<Value, String> {
-    match crate::wifi_uplink::scan() {
-        (200, v) => {
-            let list = v["data"]["networks"].as_array().cloned().unwrap_or_default();
-            let out: Vec<Value> = list.iter().filter_map(|n| {
-                let ssid = n["ssid"].as_str()?.to_string();
-                Some(json!({
-                    "ssid": ssid,
-                    "signal": n["signal"],
-                    "security": n["security"],
-                    "freq": n["frequency"],
-                }))
-            }).collect();
-            Ok(json!({"networks": out}))
-        }
-        (_, v) => Err(v["error"].as_str().unwrap_or("scan failed").to_string()),
-    }
-}
-
-fn wan_update(mode: &str, ssid: Option<&str>, psk: Option<&str>) -> Result<Value, String> {
-    let d = uplink_data().ok_or("cannot read the Wi-Fi uplink settings")?;
-    let revision = d["revision"].as_u64().unwrap_or(0);
-    let mut networks: Vec<Value> = d["networks"].as_array().cloned().unwrap_or_default()
-        .into_iter()
-        .map(|n| json!({
-            "id": n["id"],
-            "ssid": n["ssid"],
-            "security": n["security"],
-            "hidden": n["hidden"],
-        }))
-        .collect();
-    if let Some(ssid) = ssid.filter(|s| !s.is_empty()) {
-        networks.retain(|n| n["ssid"].as_str() != Some(ssid));
-        let security = if psk.unwrap_or("").is_empty() { "open" } else { "wpa2" };
-        networks.insert(0, json!({
-            "ssid": ssid,
-            "security": security,
-            "password": psk.unwrap_or(""),
-            "hidden": false,
-        }));
-    }
-    let payload = json!({
-        "expected_revision": revision,
-        "enabled": mode != "hotspot",
-        "networks": networks,
-    });
-    match crate::wifi_uplink::update(payload.to_string().as_bytes()) {
-        (200, _) | (202, _) => Ok(uplink_status()),
-        (_, v) => Err(v["error"].as_str().unwrap_or("Wi-Fi uplink update failed").to_string()),
-    }
 }
 
 // ---- routes ---------------------------------------------------------------
@@ -327,61 +238,41 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> Opti
             }
         }
 
-        // ---- Wi-Fi uplink (OpenU60 API -> OpenUI uplink) ----
-        (&Method::Get, "/api/wifi/wan/status") => ok(uplink_status()),
-        (&Method::Post, "/api/wifi/wan/scan") => match scan_networks() {
-            Ok(v) => { *SCAN.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone())); ok(v) }
-            Err(e) => bad(503, e),
-        },
-        (&Method::Get, "/api/wifi/wan/scan") => {
-            let cached = SCAN.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            match cached {
-                Some((at, v)) if at.elapsed() < Duration::from_secs(10) => ok(v),
-                _ => match scan_networks() { Ok(v) => ok(v), Err(e) => bad(503, e) },
-            }
-        }
-        (&Method::Put, "/api/wifi/wan/mode") => {
-            let Ok(v) = body_json(body) else { return Some(bad(400, "invalid JSON")); };
-            let mode = v["mode"].as_str().unwrap_or("hotspot");
-            match wan_update(mode, v["ssid"].as_str(), v["psk"].as_str()) {
-                Ok(s) => ok(s),
-                Err(e) => bad(409, e),
-            }
-        }
-        (&Method::Post, "/api/wifi/wan/connect") => {
-            let Ok(v) = body_json(body) else { return Some(bad(400, "invalid JSON")); };
-            match wan_update("repeater", v["ssid"].as_str(), v["psk"].as_str()) {
-                Ok(s) => ok(s),
-                Err(e) => bad(409, e),
-            }
-        }
-        (&Method::Post, "/api/wifi/wan/disconnect") => {
-            match wan_update("hotspot", None, None) {
-                Ok(s) => ok(s),
-                Err(e) => bad(409, e),
-            }
-        }
-
         // ---- USB mode (OpenU60 names -> B31 reality) ----
         (&Method::Put, "/api/usb/mode") => {
             let Ok(v) = body_json(body) else { return Some(bad(400, "invalid JSON")); };
             let mode = v["mode"].as_str().unwrap_or("");
             if cn_firmware() {
-                match mode {
+                // Accept both spellings: the OpenU60 UI sends `charge`/`rndis`
+                // and older clients send `charging`/`user`. Nothing is switched
+                // here — the composition is fixed at boot — so the answer always
+                // reports the firmware's real state with `changed: false`.
+                let want = match mode {
+                    "charge" | "charging" => "charging",
+                    "user" | "rndis" => "user",
+                    "debug" => "debug",
+                    _ => return Some(bad(400, "unsupported USB mode")),
+                };
+                match want {
                     "user" => match usb_active_mode() {
-                        Some("rndis") => ok(json!({"mode": "rndis", "changed": false})),
-                        Some(other) => bad(501, format!("B31 currently uses {other}; configfs switching is not enabled")),
+                        Some("rndis") | Some("ecm") => {
+                            ok(json!({"mode": mode, "changed": false}))
+                        }
+                        Some(other) => bad(
+                            501,
+                            format!("B31 currently uses {other}; configfs switching is not enabled"),
+                        ),
                         None => bad(503, "cannot read the USB composition"),
                     },
                     "debug" => {
                         if adb_enabled() {
-                            ok(json!({"mode": "debug", "changed": false, "adb": true}))
+                            ok(json!({"mode": mode, "changed": false, "adb": true}))
                         } else {
                             bad(501, "B31: ADB is enabled by the usb_op line in rc.local; change it there and reboot")
                         }
                     }
-                    "charging" => bad(501, "B31: charging-only USB composition is not supported"),
-                    _ => bad(400, "unsupported USB mode"),
+                    // No charging-only composition exists on this firmware.
+                    _ => bad(501, "B31: charging-only USB composition is not supported"),
                 }
             } else {
                 match mode {
@@ -396,4 +287,3 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> Opti
     Some(r)
 }
 
-static SCAN: Mutex<Option<(Instant, Value)>> = Mutex::new(None);

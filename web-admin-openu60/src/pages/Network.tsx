@@ -54,7 +54,7 @@ function DataConnection() {
       status: () => api.get('/api/modem/status'),
     }),
   )
-  const [busy, setBusy] = useState<'data' | 'air' | 'online' | null>(null)
+  const [busy, setBusy] = useState<'data' | 'air' | 'online' | 'roam' | null>(null)
   const [confirmAir, setConfirmAir] = useState(false)
 
   const wwan = data?.wwan
@@ -63,6 +63,25 @@ function DataConnection() {
   const dataEnabled = num(wwan?.enable) === 1
   const connectStatus = str(wwan?.connect_status)
   const connected = connectStatus.includes('connected')
+
+  const setRoaming = async (v: boolean) => {
+    setBusy('roam')
+    try {
+      await api.put('/api/modem/data', {
+        cid: 1,
+        connect_mode: num(wwan?.connect_mode) ?? 1,
+        roam_enable: v ? 1 : 0,
+        enable: num(wwan?.enable) ?? 0,
+      })
+      toast.success(v ? '已开启数据漫游' : '已关闭数据漫游')
+      await refresh()
+    } catch (e: any) {
+      toast.error(e.message)
+      await refresh()
+    } finally {
+      setBusy(null)
+    }
+  }
 
   const setMobileData = async (v: boolean) => {
     setBusy('data')
@@ -148,7 +167,13 @@ function DataConnection() {
           <KV k="连接模式" v={num(wwan?.connect_mode) === 0 ? '手动拨号' : '自动拨号'} />
           <KV
             k="数据漫游"
-            v={truthy(wwan?.roam_enable) ? <Badge tone="blue">已开启</Badge> : '关闭'}
+            v={
+              <Toggle
+                checked={truthy(wwan?.roam_enable)}
+                loading={busy === 'roam'}
+                onChange={(v) => setRoaming(v)}
+              />
+            }
           />
         </dl>
         <div className="mt-3">

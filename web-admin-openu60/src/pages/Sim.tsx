@@ -36,6 +36,68 @@ interface UssdResult {
   session_active: boolean
 }
 
+/** Slot picker: the firmware switches by activating the target and deactivating
+ *  the source, which the agent does. The modem needs 10-30 s to re-register. */
+function SlotPicker({ onChanged }: { onChanged: () => void }) {
+  const slot = useAsync(() => api.get('/api/sim/slot'))
+  const [busy, setBusy] = useState<number | null>(null)
+  const d = slot.data
+  const slots: any[] = d?.slots ?? []
+  const current = num(d?.current)
+
+  const switchTo = async (id: number) => {
+    setBusy(id)
+    try {
+      await api.post('/api/sim/slot', { slot: id })
+      setTimeout(() => { slot.refresh(); onChanged() }, 12000)
+    } catch (e: any) {
+      alert(e.message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (slot.loading && !d) return <div className="py-2"><Spinner /></div>
+  if (!d?.supported) return <KV k="SIM 卡槽" v="本机不支持双卡" />
+
+  return (
+    <div className="space-y-2 py-2">
+      <div className="text-sm text-slate-700 dark:text-slate-200">SIM 卡槽</div>
+      {slots.map((s) => {
+        const active = s.id === current
+        const kind = s.kind === 'builtin' ? '内置卡' : '插拔卡'
+        return (
+          <div
+            key={s.id}
+            className={`flex items-center justify-between rounded-lg border px-3 py-2 ${
+              active ? 'border-brand-500/60 bg-brand-600/5' : 'border-slate-200 dark:border-white/10'
+            }`}
+          >
+            <div>
+              <div className="text-sm text-slate-700 dark:text-slate-200">
+                卡 {s.id} · {kind}
+              </div>
+              <div className="text-xs text-slate-400">
+                {!s.ready ? '未插卡' : `${active ? '使用中' : '待切换'} · ${s.carrier || '未知运营商'}`}
+              </div>
+            </div>
+            {active ? (
+              <Badge tone="green">当前</Badge>
+            ) : s.ready ? (
+              <Button size="sm" variant="secondary" loading={busy === s.id} onClick={() => switchTo(s.id)}>
+                切换
+              </Button>
+            ) : (
+              <Badge tone="slate">无卡</Badge>
+            )}
+          </div>
+        )
+      })}
+      <div className="text-xs text-slate-400">切换后调制解调器需要 10-30 秒重新注册网络</div>
+    </div>
+  )
+}
+
 export default function SimPage() {
   const q = useAsync(() =>
     fetchAll({
@@ -49,13 +111,42 @@ export default function SimPage() {
   const imei = String(q.data?.imei?.imei ?? '')
   const trials = num(q.data?.trials?.available_trials)
 
-  const simState = String(info?.sim_states ?? '').toLowerCase()
+  // The firmware reports the pull-out tray without a suffix and the built-in
+  // eSIM with `sim2_`. `sim_imsi` is wrongly filled with the built-in card's
+  // value even when the tray is empty, so pick a whole prefix by active slot
+  // instead of mixing fields from both.
+  const onBuiltin = String(info?.current_sim_slot ?? '') === '2'
+  const active = onBuiltin
+    ? {
+        states: info?.sim2_states,
+        operator: info?.Operator2,
+        imsi: info?.sim2_imsi,
+        iccid: info?.sim2_iccid,
+        mcc: info?.sim2_mdm_mcc,
+        mnc: info?.sim2_mdm_mnc,
+        pinStatus: info?.sim2_pin_status,
+        pinNumber: info?.sim2_pinnumber,
+        pukNumber: info?.sim2_puknumber,
+      }
+    : {
+        states: info?.sim_states,
+        operator: info?.Operator,
+        imsi: info?.sim_imsi,
+        iccid: info?.sim_iccid,
+        mcc: info?.mdm_mcc,
+        mnc: info?.mdm_mnc,
+        pinStatus: info?.pin_status,
+        pinNumber: info?.pinnumber,
+        pukNumber: info?.puknumber,
+      }
+
+  const simState = String(active.states ?? '').toLowerCase()
   const modemState = String(info?.modem_main_state ?? '').toLowerCase()
   const pinLocked = simState === 'wait pin' || modemState === 'modem_waitpin'
   const pukLocked = simState === 'wait puk' || modemState === 'modem_waitpuk'
-  const pinEnabled = String(info?.pin_status ?? '') === '1'
-  const pinLeft = num(info?.pinnumber)
-  const pukLeft = num(info?.puknumber)
+  const pinEnabled = String(active.pinStatus ?? '') === '1'
+  const pinLeft = num(active.pinNumber)
+  const pukLeft = num(active.pukNumber)
 
   /* ---- PIN 锁开关（需输入当前 PIN） ---- */
   const [pinMode, setPinMode] = useState<null | 'enable' | 'disable'>(null)
@@ -250,7 +341,7 @@ export default function SimPage() {
             {/* SIM 信息 */}
             <Card title="SIM 信息" icon={<CreditCard size={15} />}>
               <dl className="divide-y divide-slate-100 dark:divide-white/5">
-                <KV k="运营商" v={info?.Operator || '--'} />
+                <KV k="运营商" v={active.operator || '--'} />
                 <KV
                   k="SIM 状态"
                   v={
@@ -259,15 +350,15 @@ export default function SimPage() {
                     ) : pinLocked ? (
                       <Badge tone="yellow">等待 PIN</Badge>
                     ) : (
-                      <Badge tone="green">{info?.sim_states || '正常'}</Badge>
+                      <Badge tone="green">{active.states || '正常'}</Badge>
                     )
                   }
                 />
-                <KV k="IMSI" v={info?.sim_imsi} mono />
-                <KV k="ICCID" v={info?.sim_iccid} mono />
+                <KV k="IMSI" v={active.imsi} mono />
+                <KV k="ICCID" v={active.iccid} mono />
                 <KV k="本机号码" v={info?.msisdn} mono />
-                <KV k="MCC / MNC" v={`${info?.mdm_mcc ?? '--'} / ${info?.mdm_mnc ?? '--'}`} />
-                <KV k="当前卡槽" v={info?.current_sim_slot} />
+                <KV k="MCC / MNC" v={`${active.mcc ?? '--'} / ${active.mnc ?? '--'}`} />
+                <SlotPicker onChanged={q.refresh} />
                 <KV
                   k="PIN 锁"
                   v={pinEnabled ? <Badge tone="green">已开启</Badge> : <Badge tone="slate">已关闭</Badge>}

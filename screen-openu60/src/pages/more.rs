@@ -1,7 +1,7 @@
 //! Settings: a tile grid like the reference design, with sub-pages for appearance, display,
 //! screen lock and advanced options.
 
-use super::{back_header, button, chevron, header, tile, Action, Hits, Sub};
+use super::{back_header, button, chevron, header, switch_row, tile, Action, Hits, Sub};
 use crate::gfx::{hgradient, palette, rounded_rect, Align, Canvas, FontId, Rgba};
 use crate::model::Status;
 use crate::settings::{Settings, THEMES, TIMEOUTS};
@@ -23,6 +23,8 @@ pub fn draw(c: &mut Canvas, s: &Status, set: &Settings, sub: Option<Sub>, page: 
         Some(Sub::Advanced) => advanced(c, s),
         Some(Sub::Time) => time(c, s),
         Some(Sub::Usb) => usb(c, s),
+        Some(Sub::Mobile) => mobile(c, s),
+        Some(Sub::Sim) => sim(c, s),
         Some(Sub::Sms(_)) => home(c, s, set),
     };
     if sub.is_none() {
@@ -58,13 +60,20 @@ fn home(c: &mut Canvas, s: &Status, set: &Settings) -> Hits {
     let r = tile(c, x2, row(1.0), half, 46.0, ("", palette::BLUE), "速率单位", "", None);
     c.text(FontId::Sans, unit, x2 + half - 12.0, row(1.0) + 28.0, 12.0, palette::SKY, Align::Right);
     hits.push((Action::ToggleSpeedUnit, r));
-    hits.push((Action::PowerbankToggle, tile(c, x, row(2.0), half, 46.0, ("", palette::BLUE), "反向供电", "", Some(s.powerbank))));
-    let r = tile(c, x2, row(2.0), half, 46.0, ("", palette::BLUE), "高级设置", "", None);
+    let note = if s.mobile_data { "数据已开" } else { "数据已关" };
+    let r = tile(c, x, row(2.0), half, 46.0, ("", palette::BLUE), "移动网络", note, None);
+    chevron(c, x + half - 16.0, row(2.0) + 23.0);
+    hits.push((Action::Open(Sub::Mobile), r));
+    let r = tile(c, x2, row(2.0), half, 46.0, ("", palette::BLUE), "SIM 卡", &format!("卡 {}", s.sim_slot), None);
     chevron(c, x2 + half - 16.0, row(2.0) + 23.0);
+    hits.push((Action::Open(Sub::Sim), r));
+
+    let r = tile(c, x, row(3.0), w, 44.0, ("", palette::BLUE), "高级设置", "USB 模式、时间与系统操作", None);
+    chevron(c, x + w - 16.0, row(3.0) + 22.0);
     hits.push((Action::Open(Sub::Advanced), r));
 
     // Device line.
-    let y = row(3.0);
+    let y = row(4.0);
     c.glass(x, y, w, 32.0, 14.0);
     c.text(FontId::Sans, "本机", x + 12.0, y + 21.0, 11.0, palette::TEXT, Align::Left);
     let info = format!("CPU {:.0}% · {:.0}°C · 内存 {:.0}%", s.cpu_pct, s.temp_c, s.memory_pct);
@@ -131,10 +140,8 @@ fn display(c: &mut Canvas, set: &Settings) -> Hits {
         let fill = if *t == set.timeout_secs { palette::BLUE } else { Rgba(255, 255, 255, 24) };
         hits.push((Action::Timeout(*t), button(c, tx, y + 40.0, tw, 32.0, &timeout_label(*t), fill)));
     }
-    hits.push((Action::ToggleBatteryPct, tile(c, x, 274.0, w, 52.0, ("", palette::BLUE), "电量百分比", "状态栏显示电量数字", Some(set.battery_pct))));
-    let r = tile(c, x, 334.0, w, 52.0, ("", palette::BLUE), "速率单位", "网速显示成 Mbps 或 MB/s", None);
-    c.text(FontId::Sans, if set.speed_bytes { "MB/s" } else { "Mbps" }, x + w - 14.0, 365.0, 13.0, palette::SKY, Align::Right);
-    hits.push((Action::ToggleSpeedUnit, r));
+    // The battery-percentage and speed-unit switches live on the settings page
+    // itself; they used to be repeated here.
     hits
 }
 
@@ -145,7 +152,7 @@ fn advanced(c: &mut Canvas, s: &Status) -> Hits {
     let r = tile(c, x, 84.0, w, 56.0, ("", palette::PURPLE), "时间与时区", &format!("{} · {}", crate::clock_label(s.clock.offset_min), source_label(&s.clock.source)), None);
     chevron(c, x + w - 16.0, 112.0);
     hits.push((Action::Open(Sub::Time), r));
-    hits.push((Action::StockUi, tile(c, x, 146.0, w, 54.0, ("", palette::BLUE), "回到原厂界面", "在原厂界面连按三下电源键回来", None)));
+    hits.push((Action::StockUi, tile(c, x, 146.0, w, 54.0, ("", palette::BLUE), "回到原厂界面", "在原厂界面长按电源键 1 秒回来", None)));
     let r = tile(c, x, 206.0, w, 54.0, ("", palette::AMBER), "USB 模式", usb_label(&s.usb_mode), None);
     chevron(c, x + w - 16.0, 233.0);
     hits.push((Action::Open(Sub::Usb), r));
@@ -256,5 +263,131 @@ fn time(c: &mut Canvas, s: &Status) -> Hits {
     if k.time_auto {
         hits.push((Action::SyncNow, button(c, x, y, w, 40.0, "立即校准时间", Rgba(255, 255, 255, 24))));
     }
+    hits
+}
+
+/// Mobile data switch plus the firmware's network mode, mirroring the web panel's
+/// "移动网络" tab. The mode list is the same six values `/api/network/signal`
+/// reports in `net_select`.
+fn mobile(c: &mut Canvas, s: &Status) -> Hits {
+    let mut hits = Hits::new();
+    back_header(c, "移动网络", &mut hits);
+    let (x, w) = (14.0, 292.0);
+
+    let y = 88.0;
+    hits.push((
+        Action::MobileData(!s.mobile_data),
+        switch_row(c, x, y, w, "移动数据", "关闭后断开蜂窝网络，Wi-Fi 与有线不受影响", s.mobile_data),
+    ));
+
+    let y = y + 68.0;
+    hits.push((
+        Action::DataRoaming(!s.data_roaming),
+        switch_row(c, x, y, w, "数据漫游", "在境外网络使用移动数据", s.data_roaming),
+    ));
+
+    let note = if s.modem_online { "调制解调器在线" } else { "调制解调器离线" };
+    c.text(FontId::Sans, note, x + 14.0, y + 82.0, 11.0, palette::DIM, Align::Left);
+    c.text(FontId::Sans, &format!("当前：{}", mode_label(&s.net_select)), x + w - 14.0, y + 82.0, 11.0, palette::SKY, Align::Right);
+
+    let options: [(&str, &str); 6] = [
+        ("WL_AND_5G", "自动（4G / 5G）"),
+        ("LTE_AND_5G", "5G NSA（LTE + NR）"),
+        ("Only_5G", "仅 5G SA"),
+        ("Only_LTE", "仅 4G LTE"),
+        ("WCDMA_AND_LTE", "4G + 3G"),
+        ("Only_WCDMA", "仅 3G"),
+    ];
+    // Two columns so all six modes fit under the two switches.
+    let top = y + 96.0;
+    let colw = (w - 8.0) / 2.0;
+    for (i, (value, label)) in options.iter().enumerate() {
+        let col = i % 2;
+        let row = i / 2;
+        let bx = x + col as f32 * (colw + 8.0);
+        let by = top + row as f32 * 44.0;
+        let sel = s.net_select == *value;
+        c.glass(bx, by, colw, 40.0, 12.0);
+        if sel {
+            c.fill_path(&rounded_rect(bx, by, colw, 40.0, 12.0), Rgba(64, 132, 255, 60));
+            c.stroke_path(&rounded_rect(bx + 0.75, by + 0.75, colw - 1.5, 38.5, 12.0), palette::BLUE, 1.5);
+        }
+        c.text(FontId::Sans, label, bx + 12.0, by + 25.0, 12.0, if sel { palette::WHITE } else { palette::TEXT }, Align::Left);
+        if sel {
+            // Drawn, not typed: the bundled font has no U+2713 glyph and showed a box.
+            let mut pb = tiny_skia::PathBuilder::new();
+            let cx = bx + colw - 18.0;
+            let cy = by + 20.0;
+            pb.move_to(cx - 5.0, cy);
+            pb.line_to(cx - 1.5, cy + 4.0);
+            pb.line_to(cx + 6.0, cy - 5.0);
+            if let Some(path) = pb.finish() {
+                c.stroke_path(&path, palette::SKY, 2.4);
+            }
+        }
+        if !sel {
+            hits.push((Action::NetSelect((*value).to_string()), [bx, by, colw, 40.0]));
+        }
+    }
+    hits
+}
+
+fn mode_label(v: &str) -> &'static str {
+    match v {
+        "WL_AND_5G" => "自动（4G / 5G）",
+        "LTE_AND_5G" => "5G NSA（LTE + NR）",
+        "Only_5G" => "仅 5G SA",
+        "Only_LTE" => "仅 4G LTE",
+        "WCDMA_AND_LTE" => "4G + 3G",
+        "Only_WCDMA" => "仅 3G",
+        _ => "未知",
+    }
+}
+
+/// SIM slot picker. The firmware's own switch sequence is two provision-session
+/// calls (activate the target, then deactivate the source), which the agent does;
+/// this page only shows what each slot holds and asks for the change.
+fn sim(c: &mut Canvas, s: &Status) -> Hits {
+    let mut hits = Hits::new();
+    back_header(c, "SIM 卡", &mut hits);
+    let (x, w) = (14.0, 292.0);
+
+    if !s.sim_dual {
+        c.text(FontId::Sans, "本机不支持双卡", x + 14.0, 120.0, 13.0, palette::DIM, Align::Left);
+        return hits;
+    }
+
+    c.text(FontId::Sans, "当前使用", x + 14.0, 96.0, 11.0, palette::DIM, Align::Left);
+    c.text(FontId::Sans, &format!("卡 {}", s.sim_slot), x + w - 14.0, 96.0, 13.0, palette::SKY, Align::Right);
+
+    let mut y = 118.0;
+    for slot in &s.sim_slots {
+        let active = slot.id == s.sim_slot;
+        c.glass(x, y, w, 76.0, 16.0);
+        if active {
+            c.stroke_path(&rounded_rect(x + 0.75, y + 0.75, w - 1.5, 74.5, 16.0), palette::BLUE, 1.5);
+        }
+        let kind = if slot.kind == "builtin" { "内置卡" } else { "插拔卡" };
+        c.text(FontId::Sans, &format!("卡 {} · {kind}", slot.id), x + 14.0, y + 26.0, 14.0, palette::TEXT, Align::Left);
+
+        let (note, col) = if !slot.ready {
+            ("未插卡".to_string(), palette::DIM)
+        } else if active {
+            (format!("使用中 · {}", if slot.carrier.is_empty() { "未知运营商" } else { &slot.carrier }), palette::GREEN)
+        } else {
+            (format!("待切换 · {}", if slot.carrier.is_empty() { "未知运营商" } else { &slot.carrier }), palette::DIM)
+        };
+        c.text(FontId::Sans, &note, x + 14.0, y + 50.0, 11.0, col, Align::Left);
+
+        if active {
+            c.text(FontId::Sans, "当前", x + w - 14.0, y + 26.0, 11.0, palette::SKY, Align::Right);
+        } else if slot.ready {
+            hits.push((Action::SimSlot(slot.id), [x, y, w, 76.0]));
+            c.text(FontId::Sans, "切换", x + w - 14.0, y + 26.0, 12.0, palette::WHITE, Align::Right);
+        }
+        y += 84.0;
+    }
+
+    c.text(FontId::Sans, "切换后调制解调器需要 10-30 秒重新注册网络", x + 14.0, y + 16.0, 10.0, palette::DIM, Align::Left);
     hits
 }

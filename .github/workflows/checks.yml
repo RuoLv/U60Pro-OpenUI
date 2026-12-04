@@ -31,6 +31,7 @@ jobs:
       - run: cargo clippy -p zte-agent -p process-runner --all-targets --locked -- -D warnings
       - run: python3 -m unittest discover -s tests -v
       - run: python3 scripts/check-api-contract.py
+      - run: python3 scripts/check-openu60-contract.py
       - run: python3 scripts/check-device-secrets.py
       - run: python3 scripts/check-release.py
         env:
